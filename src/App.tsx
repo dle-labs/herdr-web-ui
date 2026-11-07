@@ -305,7 +305,7 @@ export function App() {
   const addPcTo = addPcExit({ nativeApp: inNativeApp(), relayShell: shellMode() === "relay", pathname: window.location.pathname });
   const paneActionsRef = useRef<PaneActions | null>(null);
   const paneLocked = usePaneLocked(selectedMachineId);
-  const { canReopenPanel, reopenClosedPanel, filesOpen, setFilesOpen, filesTarget, filesIntent, diffCommentView, setDiffCommentView, canLeaveFiles, openFilesFor, viewing, openFile, closeFile, leaveFile, restoreFile, fileFromPop, forgetLeftFiles, viewFile, diffViewing, closeDiff, viewFileComment, paneRole, setPaneRole, webPage, closeWebPage, openWebPage } = useFilePanels({ machines, settings, filePanelAvailable, selectedPaneId, selectedMachineId });
+  const { canReopenPanel, reopenClosedPanel, filesOpen, setFilesOpen, filesDocked, browserDocked, filesTarget, filesIntent, diffCommentView, setDiffCommentView, canLeaveFiles, openFilesFor, viewing, openFile, closeFile, leaveFile, restoreFile, fileFromPop, forgetLeftFiles, viewFile, diffViewing, closeDiff, viewFileComment, paneRole, setPaneRole, webPage, closeWebPage, openWebPage } = useFilePanels({ machines, settings, filePanelAvailable, selectedPaneId, selectedMachineId });
   const selectedPaneObserving = usePaneObserving(selectedPaneId !== null ? paneStorageId(selectedMachineId, selectedPaneId) : null);
   const { settingsOpen, setSettingsOpen, settingsLinkPage, setSettingsLinkPage, settingsLinkSection, setSettingsLinkSection, settingsPage, settingsSection, setSettingsSection, closeSettings, closeSettingsForLanding, onSettingsPage } = useSettingsDialog(initialLink);
   const { newSessionOpen, setNewSessionOpen, newPrefill, setNewPrefill, newFields, setNewFields, pendingCreate, newSessionPending, newTab, setNewTab, sessionHistory, setSessionHistory, worktreeFor, setWorktreeFor } = useNewSessionState({ initialLink, watching: auth?.role === "watch" });
@@ -514,24 +514,30 @@ export function App() {
   // a tab opens in the file panel's place: a web page or a docked file there gives way to it
   const openBrowserTab = (tab: number | "new") => {
     if (webPage !== null) closeWebPage(true);
+    if (filesBeside) closeBrowser();
     setBrowserTab(tab);
   };
   // a web link main opened in the built-in browser (Settings → Browser for links) is shown there once main lists it
+  // Files beside the pane: its browser docked, with a file shown or Files open on a pane, holds the file panel's place
+  const filesBrowserPaneId = viewing ? viewing.paneId : diffCommentView?.paneId ?? filesTarget?.paneId ?? selectedPaneId;
+  const filesBrowserShown = viewing !== null || (filesOpen && filesBrowserPaneId !== null);
+  const filesBeside = filesBrowserShown && browserDocked && webPage === null;
   useBrowserLinkTabs(browserTabs !== null && filePanelAvailable && locked === false, (id) => { openBrowserTab("new"); setOpeningTab(id); });
-  const browserShown = browserTabs !== null && filePanelAvailable && (browserTab === "new" || shownBrowserTab !== null) && webPage === null;
+  const browserShown = browserTabs !== null && filePanelAvailable && (browserTab === "new" || shownBrowserTab !== null) && webPage === null && !filesBeside;
   // another PC's agent tab watched in the same place, which a web page or a docked file takes back when opened after it
-  const liveShown = liveTab !== null && filePanelAvailable && !browserShown && webPage === null;
+  const liveShown = liveTab !== null && filePanelAvailable && !browserShown && webPage === null && !filesBeside;
   // the right panel's cards of the agents' tabs; a tab the selected pane's agent opens takes their place while nothing else is there
   const browserCardsShown = (desktopBrowser !== null || serverBrowserTabs !== null) && filePanelAvailable && !browserShown && !liveShown;
-  const roomForAgentTab = agentTabRoom({ cardsShown: browserCardsShown, webPage: webPage !== null, fileDocked: false, filesDocked: false });
+  const roomForAgentTab = agentTabRoom({ cardsShown: browserCardsShown, webPage: webPage !== null, fileDocked: false, filesDocked: filesBeside });
   useAgentTabReveal(browserTabs, selectedMachineId === "local" ? selectedPane?.pane_id ?? null : null, roomForAgentTab && serverBrowserTabs === null, openBrowserTab);
   useAgentTabReveal(serverBrowserTabs, selectedPane?.pane_id ?? null, roomForAgentTab, openServerTab);
   const panePresence = useCallback((): PanePresence => !(locked === false && linkLanded && pendingFile.current === null && pendingCreate.current === null
     && !drawerOpen && !settingsOpen && !newSessionOpen
-    && !filesOpen && !machineDialog && !paletteOpen && !diffViewing && !viewing
+    // the browser beside the pane (Files beside the pane, or a file docked there) leaves the pane in view
+    && !((filesOpen || viewing !== null) && !browserDocked) && !machineDialog && !paletteOpen && !diffViewing
     && serverBrowserSheet === null && !dialogCover && !paneCovered()) ? "covered"
     : contentReady && paneContentPresented(contentKey) ? "front" : "loading",
-  [locked, linkLanded, drawerOpen, settingsOpen, newSessionOpen, filesOpen, machineDialog, paletteOpen, diffViewing, viewing, serverBrowserSheet, dialogCover, contentReady, contentKey]);
+  [locked, linkLanded, drawerOpen, settingsOpen, newSessionOpen, filesOpen, browserDocked, machineDialog, paletteOpen, diffViewing, viewing, serverBrowserSheet, dialogCover, contentReady, contentKey]);
   const activity = useSidebarActivityState(machines, selectedMachineId, presentedPaneId, panePresence, shareSeen);
   useAgentStateStamping(machines, activity);
 
@@ -1050,9 +1056,26 @@ export function App() {
       onOpen={openBrowserTab} onOpenServer={(id) => {
         // as a tab of the app's own: a web page or a docked file there gives way to it
         if (webPage !== null) closeWebPage(true);
+        if (filesBeside) closeBrowser();
         openServerTab(id);
       }} {...(sheet ? { onClose: closeServerTab } : {})} />
   </MachineContext.Provider>;
+  // the header button toggles Files beside the pane: it closes a browser shown there, or brings it out from under a page
+  const toggleFiles = (): void => {
+    if (filesDocked && filesBeside) closeBrowser();
+    else if (selectedPane) { actions.counted?.("files", "button"); openFilesFor(selectedPane.pane_id, selectedMachineId, "browse"); }
+  };
+  const filesBrowser = (docked: boolean): ReactNode => <MachineContext.Provider value={browserMachineId}><LazySurface mode={docked ? "docked" : "modal"} onClose={closeBrowser} resetKey={`${browserMachineId}:${browserPaneId}:${docked}`}>
+        <FilesDialog docked={docked} covered={docked && webPage !== null} panelStart={docked ? <FilePanelResizer width={filePanelWidth} onResize={setFilePanelWidth} /> : undefined} key={`${browserMachineId}:${browserPaneId}:${viewing?.path ?? browserComment?.id ?? filesIntent}`}
+          initialIntent={viewing ? "browse" : filesIntent}
+          start={browserComment?.diff?.repository ?? (!viewing && filesTarget ? filesTarget.start : browserPane?.foreground_cwd ?? browserPane?.cwd ?? "")} paneId={browserPaneId}
+          initialPath={viewing?.path ?? (browserComment?.diff ? null : browserComment?.path ?? null)} initialComment={browserComment} initialCommentId={viewing?.comment ?? null}
+          connected={connected && paneRole?.mode === "interact" && paneRole.machineId === browserMachineId && paneRole.paneId === browserPaneId}
+          onBrowseFolders={(path) => actions.openPalette(folderQueryFor(path, null))}
+          machineName={browserMachineId !== LOCAL_MACHINE || machines.length > 1 ? machines.find((machine) => machine.id === browserMachineId)?.name : undefined}
+          onReopenPanel={actions.reopenPanel}
+          keyboardActive={!settingsOpen && !paletteOpen} editable={fileEditable} onClose={closeBrowser} />
+    </LazySurface></MachineContext.Provider>;
 
   return (
     <MachineRosterContext.Provider value={machinesRef}>
@@ -1192,7 +1215,7 @@ export function App() {
           </div>
         )}
         {selectedPane && wideScreen && (
-          <button type="button" className="header-text-button header-files-button is-icon" aria-label={t("Browse files")} title={filesChanged ? `${t("Files")} · ${t("Changed files")}` : t("Files")} onPointerEnter={preloadFiles} onFocus={preloadFiles} onClick={() => { actions.counted?.("files", "button"); if (selectedPane) openFilesFor(selectedPane.pane_id, selectedMachineId, "browse"); }}>
+          <button type="button" className="header-text-button header-files-button is-icon" aria-label={t("Browse files")} title={filesChanged ? `${t("Files")} · ${t("Changed files")}` : t("Files")} aria-pressed={filesDocked ? filesBeside : undefined} onPointerEnter={preloadFiles} onFocus={preloadFiles} onClick={toggleFiles}>
             <BrowseFilesMenuIcon paneId={selectedPane.pane_id} cwd={filesCwd} connected={selectedMachine?.state === "connected" && !selectedPane.restore_error} status={paneStatus(selectedPane)} />
           </button>
         )}
@@ -1445,6 +1468,8 @@ export function App() {
         </FileCommentNavContext.Provider>
         </WebPanelContext.Provider>
         </OpenFileContext.Provider>
+        {/* last in the row: the browser beside the pane (from 980px), the pane column shrinks and its terminal refits */}
+        {filesBrowserShown && browserDocked && filesBrowser(true)}
         {webPage !== null &&
           <WebPanel key={webPage} url={webPage} docked={filePanelAvailable} covered={webDialogCover} onClose={closeWebPage} panelStart={filePanelAvailable ? <FilePanelResizer width={filePanelWidth} onResize={setFilePanelWidth} /> : undefined} />}
         {/* a tab open beside the pane takes the right panel's place: both would squeeze the conversation */}
@@ -1517,22 +1542,14 @@ export function App() {
         setFilesOpen(false);
         selectTargetRef.current(machineId, paneId);
       }} />
-      {settingsOpen && <LazySurface mode="modal" onClose={closeSettings} resetKey={settingsOpen}><SettingsDialog opensAll={() => ownWindowHere(health?.auth) && machineSessions.peek("local")?.socket?.accountOpensAll() === true} withdrawn={() => machineSessions.peek("local")?.socket?.accountReleaseWithdrawn() === true} machines={machines} auth={auth} picturesByDefault={picturesByDefault} herdrVersion={shownHealth?.herdr?.version ?? null} herdrRuntime={shownHealth?.herdr ? shownHealth.herdr.runtime ?? "herdr" : null} herdrCore={shownHealth?.herdr_core ?? null} herdrRuntimeFacts={shownHealth?.herdr_runtime ?? null} herdrRestoreScreen={shownHealth?.herdr?.restore_screen === true} bootId={shownHealth?.web_ui?.boot_id ?? null} onServerRestarted={() => { void readLocalHealth(); void readBridgeHealth(); void load(); }} security={security} open={settingsOpen} section={settingsSection} linkPage={settingsLinkPage} linkSection={settingsLinkSection} onPage={onSettingsPage} onClose={closeSettings} onUsageLogin={(paneId) => { closeSettings(); selectTarget("local", paneId, "terminal"); void load(); }} onOpenPane={(machineId, paneId) => { closeSettings(); selectTarget(machineId, paneId, "terminal"); void load(); }} actions={actions} updates={updates} onEnableNotifications={enableNotifications} saveError={settingsSaveError} savePaused={settingsSavePaused} saveRetrying={settingsSaveRetrying} onRetrySave={retrySettingsSave} overPreview={filesOpen || viewing !== null || diffViewing !== null || (webPage !== null && !filePanelAvailable) || serverBrowserSheet !== null} projectFolder={selectedMachineId === "local" ? selectedPane?.cwd ?? null : null} /></LazySurface>}
+      {settingsOpen && <LazySurface mode="modal" onClose={closeSettings} resetKey={settingsOpen}><SettingsDialog opensAll={() => ownWindowHere(health?.auth) && machineSessions.peek("local")?.socket?.accountOpensAll() === true} withdrawn={() => machineSessions.peek("local")?.socket?.accountReleaseWithdrawn() === true} machines={machines} auth={auth} picturesByDefault={picturesByDefault} herdrVersion={shownHealth?.herdr?.version ?? null} herdrRuntime={shownHealth?.herdr ? shownHealth.herdr.runtime ?? "herdr" : null} herdrCore={shownHealth?.herdr_core ?? null} herdrRuntimeFacts={shownHealth?.herdr_runtime ?? null} herdrRestoreScreen={shownHealth?.herdr?.restore_screen === true} bootId={shownHealth?.web_ui?.boot_id ?? null} onServerRestarted={() => { void readLocalHealth(); void readBridgeHealth(); void load(); }} security={security} open={settingsOpen} section={settingsSection} linkPage={settingsLinkPage} linkSection={settingsLinkSection} onPage={onSettingsPage} onClose={closeSettings} onUsageLogin={(paneId) => { closeSettings(); selectTarget("local", paneId, "terminal"); void load(); }} onOpenPane={(machineId, paneId) => { closeSettings(); selectTarget(machineId, paneId, "terminal"); void load(); }} actions={actions} updates={updates} onEnableNotifications={enableNotifications} saveError={settingsSaveError} savePaused={settingsSavePaused} saveRetrying={settingsSaveRetrying} onRetrySave={retrySettingsSave} overPreview={((filesOpen || viewing !== null) && !browserDocked) || diffViewing !== null || (webPage !== null && !filePanelAvailable) || serverBrowserSheet !== null} projectFolder={selectedMachineId === "local" ? selectedPane?.cwd ?? null : null} /></LazySurface>}
       {serverBrowserSheet === "cards" && browserSidePanel(true)}
       {serverBrowserSheet === "live" && liveTab !== null && <ServerBrowserLive key={`${selectedMachineId}:${liveTab.id}`} machineId={selectedMachineId} pcName={selectedMachineId === "local" ? null : selectedMachine?.name ?? null}
         tab={liveTab} docked={false} onClose={closeServerTab} />}
       {diffViewing !== null && <MachineContext.Provider value={diffViewing.machineId}><LazySurface mode="modal" onClose={closeDiff} resetKey={`${diffViewing.scope}:${diffViewing.path}`}>
         <RepoDiffViewer key={`${diffViewing.scope}:${diffViewing.path}`} target={diffViewing} onClose={closeDiff} onOpenFile={(path) => openFile({ path, paneId: diffViewing.paneId, machineId: diffViewing.machineId })} keyboardActive={!settingsOpen && viewing === null && !filesOpen} />
       </LazySurface></MachineContext.Provider>}
-      {(viewing !== null || filesOpen && browserPaneId !== null) && <MachineContext.Provider value={browserMachineId}><LazySurface mode="modal" onClose={closeBrowser} resetKey={`${browserMachineId}:${browserPaneId}`}>
-        <FilesDialog key={`${browserMachineId}:${browserPaneId}:${viewing?.path ?? browserComment?.id ?? filesIntent}`}
-          initialIntent={viewing ? "browse" : filesIntent}
-          start={browserComment?.diff?.repository ?? (!viewing && filesTarget ? filesTarget.start : browserPane?.foreground_cwd ?? browserPane?.cwd ?? "")} paneId={browserPaneId}
-          initialPath={viewing?.path ?? (browserComment?.diff ? null : browserComment?.path ?? null)} initialComment={browserComment} initialCommentId={viewing?.comment ?? null}
-          connected={connected && paneRole?.mode === "interact" && paneRole.machineId === browserMachineId && paneRole.paneId === browserPaneId}
-          onBrowseFolders={(path) => actions.openPalette(folderQueryFor(path, null))} onReopenPanel={actions.reopenPanel}
-          keyboardActive={!settingsOpen && !paletteOpen} editable={fileEditable} onClose={closeBrowser} />
-      </LazySurface></MachineContext.Provider>}
+      {filesBrowserShown && !browserDocked && filesBrowser(false)}
       {worktreeFor && <WorktreeRequestDialog request={worktreeFor} onClose={() => setWorktreeFor(null)} onOpenPane={(paneId) => { setWorktreeFor(null); selectTarget(worktreeFor.machineId, paneId); }} onOpened={(opened) => {
         setWorktreeFor(null);
         if (opened.agent_started === true) actions.agentStarted(worktreeFor.machineId, opened.pane_id);
