@@ -2,6 +2,8 @@ import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { BookOpen, Check, ChevronDown, Circle, CircleAlert, CircleCheck, CircleQuestionMark, CircleSlash, CircleX, Copy, Hourglass, Layers, SquareTerminal, Target, type LucideProps } from "lucide-react";
 
 import { Markdown } from "./Markdown.tsx";
+import { BlockCommentContext, replyPart, type ReplyPart } from "../lib/blockComments.ts";
+import { paneStorageId } from "../../shared/machines.ts";
 import { ChatDetails, ChatRowMemoryContext, useChatRowToggle } from "../lib/chatRowState.tsx";
 import { turnSkills } from "../lib/skillActivity.ts";
 import { copyText } from "../lib/clipboard.ts";
@@ -242,6 +244,8 @@ interface TurnProps {
   userSkills?: SkillMatcher | null;
   outcome?: CommandOutcome | null;
   outcomeActions?: OutcomeActions | null;
+  commentIndex?: number;
+  commentable?: boolean;
 }
 
 const TASK_RESULT_ICONS: Record<OmoTaskResult["status"], ComponentType<LucideProps>> = { completed: CircleCheck, failed: CircleX, cancelled: CircleSlash };
@@ -362,8 +366,12 @@ function GoalWaitRow({ wait }: { wait: GoalWait }) {
   return <p className="chat-goal-wait"><span><Hourglass aria-hidden="true" />{t("Goal waits on {what} · continues around {time}", { what, time })}</span></p>;
 }
 
-export const Turn = memo(function Turn({ paneId, turn, rowKey, live, waiting, showThinking, expandThinking = false, foldWork = false, requestDetails = false, skills = null, userSkills = null, outcome = null, outcomeActions = null }: TurnProps) {
+export const Turn = memo(function Turn({ paneId, turn, rowKey, live, waiting, showThinking, expandThinking = false, foldWork = false, requestDetails = false, skills = null, userSkills = null, outcome = null, outcomeActions = null, commentIndex = 0, commentable = false }: TurnProps) {
   const t = useT();
+  const machineId = useMachineId();
+  const { answer } = splitTurn(turn.parts);
+  const replies = useMemo((): (ReplyPart | null)[] => Array.from({ length: answer.length }, (_, part) =>
+    live || !commentable ? null : replyPart(paneStorageId(machineId, paneId), turn.ts, commentIndex, part)), [machineId, paneId, turn.ts, commentIndex, live, commentable, answer.length]);
   const memory = useContext(ChatRowMemoryContext);
   const named = useRef<{ runs: Map<number, string>; dormant: Map<number, string> } | null>(null);
   named.current = null;
@@ -441,7 +449,6 @@ export const Turn = memo(function Turn({ paneId, turn, rowKey, live, waiting, sh
       <SkillActivityList parts={turn.parts} />
     </article>;
   }
-  const { answer } = splitTurn(turn.parts);
   const answerText = answer.filter((part) => !requestDetails || part.failed !== true).map((part) => part.text).join("\n\n");
   const goal = turnGoal(turn.parts);
   const segments = turnSegments(turn.parts);
@@ -467,7 +474,7 @@ export const Turn = memo(function Turn({ paneId, turn, rowKey, live, waiting, sh
     {head === undefined && live && answer.length === 0 && block(null)}
     {segments.map((segment) => segment.kind === "work" ? block(segment)
       : answerItems(segment.parts, requestDetails).map((item) => item.kind === "text"
-        ? <Markdown key={`answer:${work.at.get(item.part)}`} skills={skills} visualizations>{item.part.text}</Markdown>
+        ? <BlockCommentContext.Provider key={`answer:${work.at.get(item.part)}`} value={replies[answer.indexOf(item.part)] ?? null}><Markdown skills={skills} visualizations>{item.part.text}</Markdown></BlockCommentContext.Provider>
         : <FailedRequests key={`failed:${work.at.get(item.parts[0]!)}`} at={work.at.get(item.parts[0]!)!} parts={item.parts} followed={work.at.get(item.parts.at(-1)!)! < turn.parts.length - 1} live={live} />))}
     {answerText.length > 0 && <div className="chat-turn-meta chat-agent-meta">
       {/* a mouse reads one copy glyph and the words "Plain text"; touch reads the two formats */}

@@ -27,7 +27,7 @@ function nextRoute(name: string): Promise<void> {
 }
 try {
   // the app's own xterm, as Vite aliases it: the patched source, not the package's minified build
-  const build = await Bun.build({ entrypoints: ["scripts/chat-history-fixture.tsx"], outdir: root, target: "browser", define: { "process.env.NODE_ENV": '"development"' } });
+  const build = await Bun.build({ external: ["*?worker&url"], entrypoints: ["scripts/chat-history-fixture.tsx"], outdir: root, target: "browser", define: { "process.env.NODE_ENV": '"development"' } });
   assert.ok(build.success, String(build.logs));
   server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request) {
     const path = new URL(request.url).pathname;
@@ -40,7 +40,7 @@ try {
     if (path.endsWith("/pane/omo-tasks")) return Response.json({ tasks: [], runs: [] });
     // the composer's model pill asks whether the pane's agent takes a model change; this fictional server's agents do not
     if (path.endsWith("/pane/model")) return Response.json({ error: { code: "no_model_control", message: "This pane's agent takes no model change from here" } }, { status: 404 });
-    // a desktop's composer asks whether dictation can work here before it shows the mic
+    // Capture is unavailable in this transcript-only fixture; no private speech requests.
     if (path === "/api/voice") return Response.json({ configured: false, source: null, ...VOICE_DEFAULTS } satisfies VoiceStatus);
     // the app checks the bridge's health; this fictional server has none. Served from the folder below, the read threw
     // ENOENT in this handler, and Bun ends the run with exit 1 after every check passed

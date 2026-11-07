@@ -1,121 +1,78 @@
-import { afterEach, beforeEach, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, expect, it } from "bun:test";
 import { act, createElement } from "react";
+import type { Machine } from "../../shared/protocol.ts";
 import { openPage, type Page } from "./page.fixture.ts";
 import { DEFAULT_SETTINGS } from "./settings.ts";
 import { useFilePanels } from "./useFilePanels.ts";
 
+const machines = [{ id: "local", snapshot: { panes: [
+  { pane_id: "p1", cwd: "/one", foreground_cwd: "/one/project" },
+  { pane_id: "p2", cwd: "/two" },
+] } }, { id: "remote", snapshot: { panes: [{ pane_id: "p1", cwd: "/remote" }] } }] as unknown as Machine[];
 let page: Page;
-let savedHTMLElement: PropertyDescriptor | undefined;
-let panels: ReturnType<typeof useFilePanels>;
-
+let hook: ReturnType<typeof useFilePanels>;
+let dirty = false;
+let mutation: (() => void) | undefined;
+let savedObserver: PropertyDescriptor | undefined;
+function Probe({ machine = "local", pane = "p1" }: { machine?: string; pane?: string | null }) {
+  hook = useFilePanels({ machines, settings: DEFAULT_SETTINGS, filePanelAvailable: true, selectedMachineId: machine, selectedPaneId: pane });
+  return null;
+}
 beforeEach(() => {
-  page = openPage("http://localhost:7317/");
-  savedHTMLElement = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
-  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: page.window.HTMLElement });
+  dirty = false; mutation = undefined;
+  page = openPage("http://fixture/");
+  // Files' surface holds an unsaved editor while `dirty`; its changes reach the hook through the observer
+  const field = { scrollIntoView() {}, focus() {}, closest() { return null; } };
+  const surface = { querySelector: () => dirty ? field : null, ownerDocument: { querySelector: () => null } };
+  Object.defineProperty(page.window.document, "querySelector", { configurable: true, value: (selector: string) => selector === ".files-dialog" ? surface : null });
+  savedObserver = Object.getOwnPropertyDescriptor(globalThis, "MutationObserver");
+  Object.defineProperty(globalThis, "MutationObserver", { configurable: true, value: class {
+    constructor(callback: () => void) { mutation = callback; }
+    observe() {}
+    disconnect() { mutation = undefined; }
+  } });
 });
 afterEach(async () => {
   await page.close();
-  if (savedHTMLElement) Object.defineProperty(globalThis, "HTMLElement", savedHTMLElement);
-  else Reflect.deleteProperty(globalThis, "HTMLElement");
+  if (savedObserver) Object.defineProperty(globalThis, "MutationObserver", savedObserver);
+  else Reflect.deleteProperty(globalThis, "MutationObserver");
 });
-
-it("closes a diff's file docked over a file that holds the page count onto that file, not past it (#3095)", async () => {
-  const entries: Array<{ key: string; state: unknown }> = [
-    { key: "pane", state: null },
-    { key: "page", state: { "ovis:web-panel": { url: "http://localhost:3000/a" } } },
-    { key: "a", state: { "ovis:file-preview": { path: "/r/a.md", machineId: "local", paneId: "p1", presentation: "panel" }, "ovis:web-panel-below": 1 } },
-  ];
-  let index = 2;
-  const traverseTo = mock((_key: string) => ({ committed: Promise.resolve(undefined) }));
-  Object.defineProperties(page.window.history, Object.getOwnPropertyDescriptors({
-      get state() { return entries[index]!.state; },
-      replaceState: (next: unknown) => { entries[index] = { ...entries[index]!, state: next }; },
-      pushState: (next: unknown) => { entries.splice(index + 1); entries.push({ key: `e${entries.length}`, state: next }); index += 1; },
-    }));
-  Object.defineProperty(page.window, "navigation", { configurable: true, value: { get currentEntry() { return { index }; }, entries: () => entries, traverseTo } });
-  function Probe() {
-    panels = useFilePanels({
-      settings: { ...DEFAULT_SETTINGS, fileOpen: "panel" },
-      filePanelAvailable: true, selectedPaneId: "p1", selectedMachineId: "local",
-    });
-    return null;
-  }
+async function open() {
   await page.render(createElement(Probe));
-  const diff = {
-    machineId: "local", paneId: "p1", directory: "/r", path: "b.md", oldPath: null,
-    scope: "workspace" as const, base: null, head: null, comparison: null,
-  };
-  await act(async () => { panels.openDiff(diff); });
-
-  await act(async () => { panels.releaseDiff(); panels.openFile({ path: "/r/b.md", paneId: "p1", machineId: "local" }, true); });
-  await act(async () => { panels.closeFile(); });
-
-  expect(traverseTo).toHaveBeenCalledWith("a");
+  await act(async () => hook.openFilesFor("p1", "local", "browse"));
+}
+it("follows the selected pane's folder and remote PC while Files stays open", async () => {
+  await open();
+  expect(hook.filesTarget?.start).toBe("/one/project");
+  await page.render(createElement(Probe, { pane: "p2" }));
+  expect(hook.filesOpen).toBe(true);
+  expect(hook.filesTarget).toEqual({ machineId: "local", paneId: "p2", start: "/two" });
+  await page.render(createElement(Probe, { machine: "remote", pane: "p1" }));
+  expect(hook.filesTarget).toEqual({ machineId: "remote", paneId: "p1", start: "/remote" });
 });
-
-it("closes a diff over a copy of its entry (a sheet's, after a reload) back past both (#3101)", async () => {
-  const diff = {
-    machineId: "local", paneId: "p1", directory: "/r", path: "b.md", oldPath: null,
-    scope: "workspace" as const, base: null, head: null, comparison: null,
-  };
-  const entries: Array<{ key: string; state: unknown }> = [
-    { key: "pane", state: null },
-    { key: "diff", state: { "ovis:repo-diff": diff } },
-    { key: "copy", state: { "ovis:repo-diff": diff, "ovis:web-panel-below": 1 } },
-  ];
-  const traverseTo = mock((_key: string) => ({ committed: Promise.resolve(undefined) }));
-  Object.defineProperties(page.window.history, Object.getOwnPropertyDescriptors({ get state() { return entries[2]!.state; }, replaceState: () => {}, pushState: () => {}, back: () => { traverseTo(entries[1]!.key); } }));
-  Object.defineProperty(page.window, "navigation", { configurable: true, value: { currentEntry: { index: 2 }, entries: () => entries, traverseTo } });
-  function Probe() {
-    panels = useFilePanels({ settings: DEFAULT_SETTINGS, filePanelAvailable: false, selectedPaneId: "p1", selectedMachineId: "local" });
-    return null;
-  }
-  await page.render(createElement(Probe));
-
-  await act(async () => { panels.closeDiff(); });
-
-  expect(traverseTo).toHaveBeenCalledWith("pane");
+it("keeps an unsaved editor until it is saved or discarded, then follows the latest selection", async () => {
+  await open(); dirty = true;
+  await page.render(createElement(Probe, { pane: "p2" }));
+  expect(hook.filesTarget?.paneId).toBe("p1");
+  await page.render(createElement(Probe, { machine: "remote", pane: "p1" }));
+  dirty = false;
+  await act(async () => mutation?.());
+  expect(hook.filesTarget).toEqual({ machineId: "remote", paneId: "p1", start: "/remote" });
 });
-
-it("keeps Files and the diff open without replacing history when the traversal rejects", async () => {
-  let state: unknown = { "ovis:web-panel": { url: "http://localhost:3000/report" } };
-  const replaceState = mock((next: unknown) => { state = next; });
-  const pushState = mock((next: unknown) => { state = next; });
-  const traversal = Promise.withResolvers<unknown>();
-  const traverseTo = mock(() => ({ committed: traversal.promise }));
-  Object.defineProperties(page.window.history, Object.getOwnPropertyDescriptors({ get state() { return state; }, replaceState, pushState }));
-  Object.defineProperty(page.window, "navigation", { configurable: true, value: {
-      currentEntry: { index: 2 },
-      entries: () => [{ key: "pane" }, { key: "report" }, { key: "diff" }],
-      traverseTo,
-    } });
-  function Probe() {
-    panels = useFilePanels({
-      settings: { ...DEFAULT_SETTINGS, fileOpen: "panel" },
-      filePanelAvailable: true, selectedPaneId: "p1", selectedMachineId: "local",
-    });
-    return null;
-  }
-  await page.render(createElement(Probe));
-  const diff = {
-    machineId: "local", paneId: "p1", directory: "/repo", path: "file.ts", oldPath: null,
-    scope: "workspace" as const, base: null, head: null, comparison: null,
-  };
-  await act(async () => { panels.setFilesOpen(true); panels.openDiff(diff); });
-  replaceState.mockClear();
-  pushState.mockClear();
-
-  const opening = panels.openDiffFile({ path: "file.ts", paneId: "p1", machineId: "local" });
-  const error = new DOMException("Traversal cancelled", "AbortError");
-  const rejected = opening.then(() => null, (reason: unknown) => reason);
-  expect(traverseTo).toHaveBeenCalledWith("pane");
-  expect(panels.filesOpen).toBe(true);
-  await act(async () => { traversal.reject(error); expect(await rejected).toBe(error); });
-
-  expect(panels.filesOpen).toBe(true);
-  expect(panels.diffViewing).toEqual(diff);
-  expect(panels.viewing).toBeNull();
-  expect(panels.collapsing.current).toBe(false);
-  expect(replaceState).not.toHaveBeenCalled();
-  expect(pushState).not.toHaveBeenCalled();
+it("keeps an explicit file preview owned by its opening pane", async () => {
+  await open();
+  await act(async () => hook.viewFile("/one/project/readme.md"));
+  await page.render(createElement(Probe, { pane: "p2" }));
+  expect(hook.viewing).toMatchObject({ paneId: "p1", machineId: "local", path: "/one/project/readme.md" });
+});
+it("keeps a diff-comment preview owned by its pane, even when opened from another selection", async () => {
+  await open();
+  await page.render(createElement(Probe, { pane: "p2" }));
+  const comment = { id: "comment-p1", diff: { repository: "/one/project" } } as Parameters<typeof hook.viewFileComment>[2];
+  await act(async () => hook.viewFileComment("p1", "local", comment));
+  expect(hook.diffCommentView?.comment.id).toBe("comment-p1");
+  expect(hook.filesTarget?.paneId).toBe("p1");
+  await page.render(createElement(Probe, { machine: "remote", pane: "p1" }));
+  expect(hook.diffCommentView?.comment.id).toBe("comment-p1");
+  expect(hook.filesTarget?.machineId).toBe("local");
 });

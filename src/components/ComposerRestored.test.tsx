@@ -57,7 +57,7 @@ async function resendRestored(restored: string): Promise<unknown[]> {
   await act(async () => { composerDrafts.set(draftKey, `${restored} please`, "replace"); });
   await page.render(<Composer {...props} agent={null} restored={null} />);
   await act(async () => { page.one('[aria-label="Send message"]').click(); });
-  return calls.map((call) => call[3]);
+  return calls.map((call) => (call[1] as { agentOnly?: boolean } | undefined)?.agentOnly || undefined);
 }
 
 // #511: a comment message Claude put back on a cancel keeps its agent-only rule when it is edited and sent again
@@ -79,7 +79,7 @@ it.each([
   composerDrafts.set(draftKey, "steer this", "replace");
   await page.render(<Composer {...props} />);
   await keyDown(keys);
-  expect(calls.map((call) => call[4])).toEqual([...expected]);
+  expect(calls.map((call) => (call[1] as { now?: boolean } | undefined)?.now)).toEqual([...expected]);
 });
 
 async function keyDown(
@@ -104,12 +104,12 @@ async function pressIn(keys: Parameters<typeof keyDown>[0], agentStatus: "workin
   composerDrafts.set(draftKey, "keep this for later", "replace");
   await page.render(<Composer {...props} />);
   prevented = await keyDown(keys);
-  return calls.map((call) => [call[4], call[5]]);
+  return calls.map((call) => { const options = (call[1] ?? {}) as { now?: boolean; hold?: boolean }; return [options.now, options.hold]; });
 }
 
 for (const agentStatus of ["working", "idle"] as const) {
   it.each([
-    ["Alt+Enter", { altKey: true }, [[false, true]]],
+    ["Alt+Enter", { altKey: true }, [[undefined, true]]],
     ["Enter", {}, [[undefined, undefined]]],
     ["Ctrl+Enter", { ctrlKey: true }, [[true, undefined]]],
     ["Shift+Enter", { shiftKey: true }, []],
@@ -195,7 +195,7 @@ it("keeps the draft and says why when a hold is refused", async () => {
   composerDrafts.set(draftKey, "keep this for later", "replace");
   await page.render(<Composer {...props} />);
   await keyDown({ altKey: true });
-  expect(calls.map((call) => [call[4], call[5]])).toEqual([[false, true]]);
+  expect(calls.map((call) => { const options = (call[1] ?? {}) as { now?: boolean; hold?: boolean }; return [options.now, options.hold]; })).toEqual([[undefined, true]]);
   expect(composerDrafts.read(draftKey).text).toBe("keep this for later");
   const alerts = [...page.container.querySelectorAll('div[role="alert"][class="composer-note"]')];
   expect(alerts.map((alert) => alert.textContent)).toEqual([refusal]);

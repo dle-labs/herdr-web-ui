@@ -1,3 +1,4 @@
+import { composeWithComments, hasQuotedLine, type PaneComment } from "./blockComments.ts";
 import { useCallback, useMemo, useRef, type MutableRefObject } from "react";
 import { ApiError } from "./api.ts";
 import { answerFromText, answerRefusal, needsConfirmation, type TypedAnswer } from "./promptAnswer.ts";
@@ -9,7 +10,7 @@ import { FALLBACK_ENTER_WITHHELD_MESSAGE } from "../../shared/submit-outcome.ts"
 import { rememberWaitingSend, stampedBaseline, waitingBaseline, waitingKey } from "./sentWaiting.ts";
 import { composerDraftKey, composerDrafts } from "./composerDraft.ts";
 import type { AgentStatus, InteractivePrompt, PromptAnswer } from "../../shared/protocol.ts";
-import type { HerdrSocket, SubmitDelivery, SubmitResult } from "./ws.ts";
+import type { HerdrSocket, SubmitDelivery, SubmitOptions, SubmitResult } from "./ws.ts";
 import { plainError } from "./paneTerminalShared.ts";
 import type { Translate } from "./i18n.ts";
 import type { MachineSession } from "./machineSession.ts";
@@ -48,7 +49,7 @@ export interface ComposerSendsDeps {
   stillOpenNote: (open: { pane: string; agent: string; command: string; named: boolean; history: string | undefined }) => string;
   stillOpenNotedRef: MutableRefObject<boolean>;
   stillOpenRef: MutableRefObject<{ pane: string; agent: string; command: string; named: boolean; history: string | undefined } | null>;
-  submitComposerMessage: (text: string, delivery: SubmitDelivery, clearDraft?: string, sendAnyway?: boolean, pendingId?: string, resendGeneration?: number, agentOnly?: boolean, holdOnly?: boolean, commandKey?: string) => Promise<SubmitResult> | null;
+  submitComposerMessage: (text: string, options?: SubmitOptions) => Promise<SubmitResult> | null;
   submitRetention: PaneSubmitRetention | null;
   t: Translate;
 }
@@ -81,7 +82,7 @@ export function useComposerSends(deps: ComposerSendsDeps) {
 
   const composerSend = useCallback(
     // `hold`: Alt+Enter, kept in the queued list for its Send now alone, whatever automatic sending or the agent's state says
-    (text: string, clearDraft?: string, sendAnyway = false, agentOnly = false, now = false, hold = false): boolean | string | DraftRefusal | Promise<boolean | string | DraftRefusal> => {
+    (text: string, { comments = [], clearDraft, sendAnyway = false, agentOnly = false, now = false, hold = false }: { comments?: readonly PaneComment[]; clearDraft?: string; sendAnyway?: boolean; agentOnly?: boolean; now?: boolean; hold?: boolean } = {}): boolean | string | DraftRefusal | Promise<boolean | string | DraftRefusal> => {
       const pane = paneRef.current;
       if (pane !== null && answerPending) return false;
       // Codex's queue open in the terminal holds the input: a message would become the answer
@@ -133,10 +134,11 @@ export function useComposerSends(deps: ComposerSendsDeps) {
       const socket = socketRef.current, session = sessionRef.current;
       const sentAt = Date.now();
       const sentAfter = pane === null ? null : waitingBaseline(waitingKey(machineId, pane));
+      const outgoingText = composeWithComments(comments, text);
       // a PC that cannot hold refuses a hold rather than queuing it to go on its own (HerdrSocket `holdOnly`)
       const draftKey = pane === null ? null : composerDraftKey(paneStorageId(machineId, pane));
-      const command = draftKey === null ? undefined : composerDrafts.commandKey(draftKey, text);
-      const result = submitComposerMessage(text, delivery, delivery === "immediate" ? clearDraft : undefined, sendAnyway, undefined, undefined, agentOnly, hold, command);
+      const command = draftKey === null ? undefined : composerDrafts.commandKey(draftKey, outgoingText);
+      const result = submitComposerMessage(outgoingText, { delivery, agentOnly: agentOnly || comments.length > 0, ...(hold ? { holdOnly: true } : {}), ...(delivery === "immediate" && clearDraft !== undefined ? { clearDraft } : {}), ...(sendAnyway ? { sendAnyway } : {}), ...(command !== undefined ? { commandKey: command } : {}) });
       return result === null ? false : result.then((answer) => {
         // Neither a dropped connection nor a cleared old draft proves this message was typed.
         // Without a receipt, leave the retryable composer text and report the uncertainty.
@@ -144,9 +146,9 @@ export function useComposerSends(deps: ComposerSendsDeps) {
           if (draftKey !== null && command !== undefined && answer.code === "submit_partial" && answer.message === FALLBACK_ENTER_WITHHELD_MESSAGE) {
             composerDrafts.forgetCommand(draftKey, command);
           }
-          return submitRefusal(answer.code, answer.message, answer.draft, answer.box, agent);
+          return submitRefusal(answer.code, answer.message, answer.draft, answer.box, agent, comments.length > 0);
         }
-        if (answer.unconfirmed && pane !== null) pendingMessages.keepUnconfirmed(paneStorageId(machineId, pane), text);
+        if (answer.unconfirmed && pane !== null) pendingMessages.keepUnconfirmed(paneStorageId(machineId, pane), composeWithComments(comments, text));
         // A queued follow-up was typed now only when its receipt says so: an ok with no `pending` also
         // answers a replayed id, or a row sent or discarded since
         const typedNow = answer.pending === undefined && !answer.unconfirmed && !answer.replayed && (delivery === "immediate" || answer.typedNow === true);
@@ -154,7 +156,7 @@ export function useComposerSends(deps: ComposerSendsDeps) {
           if (paneRef.current === pane && socketRef.current === socket && sessionRef.current === session) {
             setChatLocalSend((current) => ({ key: current.key + 1, navigationGeneration: navigation }));
           }
-          if (pane !== null) rememberWaitingSend(waitingKey(machineId, pane), text, sentAt, stampedBaseline(sentAfter, answer.sendingAt, sentAt));
+          if (pane !== null) rememberWaitingSend(waitingKey(machineId, pane), composeWithComments(comments, text), sentAt, stampedBaseline(sentAfter, answer.sendingAt, sentAt));
         }
         if (pane !== null && typedNow) showSentCommand(pane, text, known, seen);
         if (now && !answer.replayed && answer.pending !== undefined) void sendNowRef.current(answer.pending.id);
@@ -237,7 +239,7 @@ export function useComposerSends(deps: ComposerSendsDeps) {
             // still in flight on the bridge, no longer there, or its connection ended (the bridge settles that one's
             // records itself): the copy goes from this page only
             if (!answer.ok && dismiss && ["pending_uncertain", "pending_not_found", "disconnected", "not_transmitted"].includes(answer.code)) hideLocally = true;
-            else if (!answer.ok) pendingMessages.fail(owner, id, { code: answer.code, message: answer.message }, pendingActionUncertain(answer.code, message.state),
+            else if (!answer.ok) pendingMessages.fail(owner, id, { code: answer.code, message: answer.message }, pendingActionUncertain(answer, message.state),
               action === "steer" ? message.resendGeneration ?? 0 : undefined);
           } finally {
             off?.();
@@ -252,7 +254,7 @@ export function useComposerSends(deps: ComposerSendsDeps) {
           const known = knownOutcomes(pane);
           const seen = inputRowNow() === "ready";
           const sentAt = Date.now(), sentAfter = waitingBaseline(waitingKey(machineId, pane));
-          const result = submitComposerMessage(message.text, "immediate", undefined, false, id, message.resendGeneration ?? 0, message.agent_only === true);
+          const result = submitComposerMessage(message.text, { delivery: "immediate", agentOnly: message.agent_only === true || hasQuotedLine(message.text), resendId: id, generation: message.resendGeneration ?? 0 });
           if (!result) {
             pendingMessages.fail(owner, id, { code: "not_transmitted", message: "the connection dropped before this message was sent" }, false);
             return;
@@ -270,7 +272,7 @@ export function useComposerSends(deps: ComposerSendsDeps) {
           // A concurrent Edit can remove storage while this copy is busy. Its exact
           // withdrawal refusal settles that copy instead of recreating a held row.
           else if (answer.code === "pending_discarded") pendingMessages.removeCopy(owner, id);
-          else pendingMessages.fail(owner, id, { code: answer.code, message: answer.message }, !submitNotTyped(answer.code), message.resendGeneration ?? 0);
+          else pendingMessages.fail(owner, id, { code: answer.code, message: answer.message }, !submitNotTyped(answer), message.resendGeneration ?? 0);
         }
       } catch {
         if (dismiss) hideLocally = true;

@@ -18,7 +18,7 @@ it.each([
   const submit = mock((...args: Parameters<NonNullable<TerminalSendsDeps["socketRef"]["current"]>["submit"]>): Promise<SubmitResult> | null =>
     outcome === "offline" ? null : Promise.resolve().then(() => {
       if (outcome === "refused") return { ok: false, code: "agent_only_unsupported", message: "Nothing was sent" };
-      args[12]?.();
+      args[3]?.onSent?.();
       return { ok: false, code: "agent_blocked", message: "The agent still has work" };
     }));
   const pane = `stop-test-${delivery}`;
@@ -48,7 +48,7 @@ it.each([
     return null;
   }
   renderToStaticMarkup(createElement(Probe));
-  const result = send("Follow up", delivery);
+  const result = send("Follow up", { delivery });
   expect(onImmediateSubmit).not.toHaveBeenCalled();
   await result;
   expect(onImmediateSubmit).toHaveBeenCalledTimes(expected);
