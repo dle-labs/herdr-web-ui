@@ -46,13 +46,13 @@ const tool = (command: string): ConversationPart => ({ kind: "tool", name: "Bash
 
 type Folds = { showThinking?: boolean; expandThinking?: boolean; foldWork?: boolean; requestDetails?: boolean };
 
-const render = (parts: ConversationPart[], state: { live: boolean; waiting?: boolean; arrived?: boolean }, role: ConversationTurn["role"] = "assistant", folds: Folds = {}, memory?: ChatRowMemory): string => {
+const render = (parts: ConversationPart[], state: { live: boolean; waiting?: boolean; arrived?: boolean; commentable?: boolean }, role: ConversationTurn["role"] = "assistant", folds: Folds = {}, memory?: ChatRowMemory): string => {
   const turn: ConversationTurn = { role, ts: "2026-01-01T12:00:00Z", end_ts: "2026-01-01T12:01:00Z", parts };
   const languages = Object.getOwnPropertyDescriptor(navigator, "languages");
   Object.defineProperty(navigator, "languages", { configurable: true, value: ["en"] });
   try {
     const chat = createElement(SettingsProvider, { children: createElement(Turn, {
-      paneId: "w1:p1", turn, rowKey: "turn:1", live: state.live, waiting: state.waiting ?? false, arrived: state.arrived ?? false, showThinking: false, ...folds,
+      paneId: "w1:p1", turn, commentable: state.commentable, commentIndex: 1, rowKey: "turn:1", live: state.live, waiting: state.waiting ?? false, arrived: state.arrived ?? false, showThinking: false, ...folds,
     }) });
     return renderToStaticMarkup(memory === undefined ? chat : createElement(ChatRowMemoryContext.Provider, { value: memory, children: chat }));
   } finally {
@@ -689,5 +689,16 @@ describe("turn changed-files summary and patch stats", () => {
     expect(streaming).toContain('data-streaming="true"');
     // a chat opened mid-reply: the blocks already there stay still
     expect(render([text("Working on it.")], { live: true })).not.toContain('data-streaming="true"');
+  });
+});
+
+describe("reply comments", () => {
+  it("enables settled agent answers but not live replies, user messages or disabled comments", () => {
+    const parts = [text("Final answer.")];
+    expect(render(parts, { live: false, commentable: true })).toContain("data-comment-root");
+    for (const state of [{ live: true, commentable: true }, { live: false, commentable: false }]) {
+      expect(render(parts, state)).not.toContain("data-comment-root");
+    }
+    expect(render(parts, { live: false, commentable: true }, "user")).not.toContain("data-comment-root");
   });
 });

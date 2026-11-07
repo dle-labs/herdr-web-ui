@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppWindow, AudioLines, Brain, ClipboardPaste, CornerDownLeft, FileClock, FilePen, Languages, Layers, ListCollapse, MessageSquareReply, Mic, MoveHorizontal, PanelRight, Plus, Send, Sparkles, TextCursorInput, WandSparkles, WrapText, X, type LucideIcon } from "lucide-react";
+import { AppWindow, AudioLines, Brain, ClipboardPaste, CornerDownLeft, FileClock, FilePen, Languages, Layers, ListCollapse, MessageSquare, MessageSquareReply, Mic, MoveHorizontal, PanelRight, Plus, Send, Sparkles, TextCursorInput, WandSparkles, WrapText, X, type LucideIcon } from "lucide-react";
 
+import { blockComments } from "../lib/blockComments.ts";
+import { hasChangedComment } from "../lib/commentDom.ts";
 import { FILE_OPEN_TARGETS } from "../lib/filePresentation.ts";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { CHAT_WIDTHS, DEFAULT_SETTINGS, QUICK_REPLIES_MAX, QUICK_REPLY_MAX_CHARS, DICTATION_LANGUAGES, VOICE_BUTTONS, VOICE_ENGINES, enterSendsOn, useSettings, forgetPaneViews, type DictationLanguage, type VoiceButton } from "../lib/settings.ts";
 import { useLocale, useT } from "../lib/i18n.ts";
 import { FilesPanelRow } from "./FilesPanelRow.tsx";
@@ -25,6 +28,22 @@ export function ChatPage() {
   const filePanelAvailable = useMediaQuery(FILE_PANEL_DOCK_QUERY);
   const phone = useTouchPhone();
   const chip = (Icon: LucideIcon, label: string, on: boolean, change: (on: boolean) => void) => <button type="button" className="settings-chip" aria-pressed={on} onClick={() => change(!on)}><Icon aria-hidden="true" />{label}</button>;
+  // Disabling comments deletes device-local drafts, only after an explicit confirmation.
+  const [deleting, setDeleting] = useState<number | null>(null);
+  const commentsToggle = useRef<HTMLButtonElement>(null);
+  const refocusToggle = useRef(false);
+  useEffect(() => {
+    if (deleting !== null || !refocusToggle.current) return;
+    refocusToggle.current = false;
+    commentsToggle.current?.focus({ preventScroll: true });
+  }, [deleting]);
+  const setComments = (on: boolean): void => {
+    if (on) { update({ comments: true }); return; }
+    const stored = blockComments.countAll();
+    const count = stored > 0 ? stored : hasChangedComment(document) ? 1 : 0;
+    if (count === 0) update({ comments: false });
+    else setDeleting(count);
+  };
   return (
     <SettingsBare.Provider value="rows">
       <SettingsGroup title={t("Conversation")} section="conversation">
@@ -99,12 +118,15 @@ export function ChatPage() {
         </div>}
       </SettingsGroup>
 
-      {/* a narrow screen opens every file in a popup: the choice, the group's one row, is left out there */}
-      {filePanelAvailable && <SettingsGroup title={t("Files")} section="file-viewer">
-        <SettingsRow icon={PanelRight} label={t("Open files")} description={t("Where a file opens when you press its name in the chat, the terminal or Files; the viewer's header button then moves an open file. Beside the pane is for text and code on a wide window: pictures, PDFs and folders always open in a popup.")} wide reset={["fileOpen"]}>
-          <Segmented label={t("Open files")} value={settings.fileOpen} onChange={(fileOpen) => update({ fileOpen })} options={FILE_OPEN_TARGETS.map((fileOpen) => ({ value: fileOpen, label: fileOpen === "panel" ? t("Beside the pane") : t("In a popup") }))} />
+      <SettingsGroup title={t("Files")} section="file-viewer">
+        <SettingsRow icon={MessageSquare} label={t("Comments")} description={t("Comment on settled agent replies and files. Turning this off deletes every comment on this device.")} reset={["comments"]}>
+          <Toggle label={t("Comments")} checked={settings.comments} onChange={setComments} buttonRef={commentsToggle} />
         </SettingsRow>
-      </SettingsGroup>}
+        {/* a narrow screen opens every file in a popup: the choice is left out there */}
+        {filePanelAvailable && <SettingsRow icon={PanelRight} label={t("Open files")} description={t("Where a file opens when you press its name in the chat, the terminal or Files; the viewer's header button then moves an open file. Beside the pane is for text and code on a wide window: pictures, PDFs and folders always open in a popup.")} wide reset={["fileOpen"]}>
+          <Segmented label={t("Open files")} value={settings.fileOpen} onChange={(fileOpen) => update({ fileOpen })} options={FILE_OPEN_TARGETS.map((fileOpen) => ({ value: fileOpen, label: fileOpen === "panel" ? t("Beside the pane") : t("In a popup") }))} />
+        </SettingsRow>}
+      </SettingsGroup>
 
       <VoiceMain />
 
@@ -128,6 +150,12 @@ export function ChatPage() {
         </SettingsGroup>
         <VoiceMore />
       </SettingsFold>
+      {deleting !== null && <ConfirmDialog
+        title={deleting === 1 ? t("Delete 1 comment?") : t("Delete {count} comments?", { count: deleting })}
+        body={t("Every saved comment on this device is deleted. This cannot be undone.")}
+        confirmLabel={t("Turn off and delete")}
+        onConfirm={async () => { blockComments.clearAll(); update({ comments: false }); refocusToggle.current = true; setDeleting(null); }}
+        onClose={() => setDeleting(null)} />}
     </SettingsBare.Provider>
   );
 }

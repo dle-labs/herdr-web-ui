@@ -437,6 +437,97 @@ It is a CSS-only role of the relay app, not one of the runtime roles in `src/lib
 
 Every other theme sets its own `--notice-tint` in its block of `src/styles.css`.
 
+### Git Changes view
+
+- Browse files opens a bounded workspace dialog (a full-width, full-height phone sheet), with a file tree
+  beside an initially empty document area. No first diff is selected or loaded automatically. Changed paths open their Git diff, except Markdown opened through ordinary browsing
+  or a file link: even a new or staged Markdown file opens its rendered preview. The
+  explicit comparisons and diff-comment links keep Markdown in Diff. A changed Markdown document
+  offers **Preview | Diff** above the tree/document; deleted and binary paths offer no preview.
+  Switching keeps saved comments and is refused while a comment field is dirty. Unchanged paths
+  open the existing file preview in the same surface. All-file comparisons form one continuous
+  scroll region; layout-driven scrolling never changes the selected file. On narrow screens the tree and document are separate steps.
+  **Close file** closes only the embedded document, clears its selection and returns focus to
+  navigation; the browser, expanded folders, saved comments and history entry stay open. The
+  desktop detail says **Select a file to view.** until another file is selected; refresh does not
+  reopen the closed document. Compact wrapping headers sit above a generous phone file viewport.
+  **Close files**, Escape without an open comment, the scrim and
+  system Back dismiss the whole browser. Close buttons and repeated browser/system Back protect
+  dirty comment drafts. A browser follows the selected machine and pane, starting at its folder when
+  pane selection changes, after any dirty comment is saved or discarded. Explicit file and
+  diff-comment previews keep their opening pane. Initial file-comment navigation is consumed when selecting another file.
+  Tree and document gestures use native overflow scrolling from padding, icons, labels, gutters
+  and code alike. Only actual scroll regions contain overscroll; truncated labels and horizontal
+  code blocks let vertical gestures reach their enclosing scroller. Virtual source padding lives
+  inside its scroll root. On phones, pulling down in content never dismisses Files, even at its
+  top; swipe-to-dismiss starts only on the Files header. Wrap, horizontal source scrolling,
+  native text selection and the diff gutter's explicit comment-range gesture remain available.
+- **Browse files** uses the upstream header button on wide screens and the header's More menu
+  on phones. It opens Files for the selected pane/PC; the composer has no duplicate folder button.
+  Pane and tab menus do not contain Changed files. The header/menu folder icon carries a small
+  `--notice` dot for known uncommitted changes,
+  including untracked files, never for historical comparison differences. Shared read-only
+  snapshots refresh on activation, window focus/visibility return, menu opening and transitions
+  into/out of agent work; normal browser inventories also update the dot. There is no timer
+  polling, and unknown/non-Git inventories show no dot. **Wrap long lines** is an icon toggle in
+  the Files header alongside the other controls, sharing `wrapCode` with Settings. Syntax highlighting is automatic.
+  **Unified / Split** sits beside Refresh in the browser header only when the current comparison
+  inventory contains diffs, and shares the Settings layout preference. Phones remain unified.
+  Dirty comment drafts block layout changes.
+- The Files header shows its **Files** title and icon actions, including **Find files…**,
+  **Compare with…**, folder browsing and **Unified / Split**, with accessible labels/tooltips
+  and no inline search input. Find files uses Lucide `FolderSearch`;
+  browsing folders in the command palette uses `FolderOpen`. Header controls use `--space-3`
+  horizontal gaps and `--space-6` inline padding; narrow headers use `--space-1` gaps and
+  `--space-2` padding (both axes on narrow screens), wrapping when necessary rather than overflowing.
+  **Find files…** opens a separate palette above the browser, styled like the command palette
+  (a bottom sheet on phones), without shifting the tree or document. It searches filenames/paths
+  across the repository (tracked and untracked, nonignored), or through a bounded directory walk
+  outside Git. Arrow keys and Enter choose a result into the same browser; Mod+P opens the finder
+  only while focus is inside Files, never in a terminal. Opening Files never opens the finder
+  automatically. At most five fixed-height path rows are visible, with long paths ellipsized and
+  remaining results scrollable; keyboard navigation scrolls only that list. Requests are debounced,
+  stale responses ignored, and incomplete results explicitly marked.
+  Both nested palettes own focus, Escape, swipe and phone Back while open. Closing one by its
+  close button, Escape, backdrop, swipe or Back preserves Files, its selection and tree state,
+  and returns focus to the opener. Files resumes its own phone Back entry after dismissal.
+- **Compare with…** opens a header-anchored searchable commit overlay, without shifting or
+  shrinking the file view. Its list shows up to five fixed-height, two-line rows, with remaining
+  commits scrollable and long subjects/authors ellipsized; full text remains in tooltips.
+  Keyboard navigation scrolls only that list. Escape, its close button, or moving focus/clicking
+  outside dismisses the picker without closing Files. The header button compares all files; a
+  file's right-click/Shift+F10 menu compares just that file. Choosing a commit compares its contents with
+  the current working tree; **Working changes** restores the HEAD baseline. The chosen hash is
+  available in the comparison icon's tooltip and preserved in saved comment coordinates. Comparisons are read-only and keep
+  dirty drafts until saved or cleared. Deleted, renamed and binary paths retain their semantics.
+- Pierre's shadow-root variables map to existing surfaces, text, fonts and focus tokens. Added
+  lines use `--status-done`, deleted lines `--status-blocked`, and renamed paths `--notice`;
+  Git letters and +/- indicators convey the same meaning without color. Every ancestor folder
+  of a changed file uses `--notice` for its label/icon and a visible, accessibly named `*` marker,
+  even when collapsed; mixed descendant statuses use one deterministic contains-changes state.
+  Ignored folders remain muted. Tree icons use Lucide.
+- The gutter plus toggles a plain-text comment in the flow below the selected old/new line;
+  releasing a dragged line range opens the same editor. Touch drags from the gutter number or
+  comment utility select lines without scrolling; swiping the source text still scrolls the file.
+  The utility hit-tests the shadow-root rows because touch capture does not update hover events.
+  Configured dictation inserts text without
+  sending. Comments use the shared comment field and save/delete behavior. Saved cards always name the file, line range and side. Changed comparison
+  revisions move cards into Outdated comments, never onto unrelated source lines.
+- Opening an inline diff comment keeps the viewport and collapsed context unchanged, on either
+  side and in either layout. Comment links explicitly reveal and open the requested current or
+  outdated editor, including old-side rename paths; context expanded for a link stays open for
+  that document rather than collapsing underneath the reader when its editor closes.
+  A failed diff keeps its saved comments editable in the fallback section.
+- Comment fields measure wrapping in a hidden, layout-isolated textarea outside the reading
+  surface, copying its width and typography. The visible height changes only when needed;
+  typing never resets it to auto and reflows the source/diff grid on every character. Fields
+  still grow, shrink and adapt to width changes, and their measurement node leaves with the editor.
+- Saving adds a pending chat comment; it neither changes source files nor sends a message.
+  A new diff comment has an explicit **Discard comment** trash action, which closes its draft
+  without touching saved comments. Saved comments use **Delete comment**, including when another
+  tab replaced the saved ID while a changed editor stayed open; deletion stays on the same target.
+  Dirty fields block close, comparison switches and refresh until saved or explicitly discarded or cleared.
+
 ### Rules
 - Amber is the one chrome color. Accent (selected, focused, informational) and primary (the user's
   action: Send, primary buttons) are both amber; in light, accent is the darker text-safe ochre and
@@ -828,12 +919,17 @@ Comfortable values are `:root`; the final column is the complete compact overrid
 | `--ring-inset-offset` | `-2px` | Inset outline offset inside scroll-clipped strips |
 | `--z-header` | `4` | A phone's glass header, over the transcript that scrolls under it |
 | `--z-banner` | `5` | Terminal banners |
-| `--z-popover` | `10` | Composer completions; a Settings row's sentence, inside its dialog's scrim |
+| `--z-popover` | `10` | Composer completions and the comment popover; a Settings row's sentence, inside its dialog's scrim |
 | `--z-scrim` | `15` | Mobile drawer scrim |
 | `--z-drawer` | `20` | Mobile drawer |
 | `--z-modal` | `30` | Dialog scrims |
 | `--z-palette` | `35` | Command palette scrim, over every scrim dialog (a `showModal()` dialog sits in the top layer above it) |
 | `--z-droplet` | `40` | In-app alert, over dialogs |
+
+Dialogs that open over another dialog take a step above `--z-modal`, so what opened last lies on
+top: the file preview `+ 1` (over the file browser), a comment's dialog or sheet `+ 2` (over the
+preview it may open from), a raised Settings and every confirmation `+ 3`, under the palette
+(`--z-palette`, `+ 5`).
 
 ### In-app alert
 - A system notification (the page's own, and a push the server sends to a browser or the phone app) says its

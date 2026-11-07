@@ -1,8 +1,11 @@
 import { Visualization } from "./Visualization.tsx";
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import "./BlockComments.css";
+import { BlockCommentContext, partAnchor, replyParts, usePartTouched, type PartLookup } from "../lib/blockComments.ts";
+import { forgetCommentPart, rememberCommentPart } from "../lib/commentSelection.ts";
+import { createContext, forwardRef, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { BookOpen, Check, CircleDot, Copy, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Globe, ImageOff, Info, Lightbulb, Maximize2, MessageSquareWarning, OctagonAlert, TriangleAlert, WrapText } from "lucide-react";
 
-import { foldCode, healStreamingMarkdown, mathNestsTooDeep, parseInline, parseMarkdown, type InlineNode, LIST_NUMBER_LIMIT, type ListBlock, type MarkdownBlock } from "../../shared/markdown.ts";
+import { foldCode, healStreamingMarkdown, mathNestsTooDeep, parseInline, parseMarkdown, type InlineNode, LIST_NUMBER_LIMIT, type ListBlock, type MarkdownBlock, type SourceLines } from "../../shared/markdown.ts";
 import { parseCachedMarkdown } from "../lib/markdownCache.ts";
 import { splitStreamingMarkdownBlocks } from "../lib/markdownStreamBlocks.ts";
 import "./MarkdownStream.css";
@@ -52,6 +55,14 @@ export function ImageChip({ mention, onOpen }: { mention: ImageMention; onOpen?:
   // focused first, so the viewer gives the focus back here on close, as a thumbnail does (ChatWork.tsx)
   return <button type="button" className="markdown-image-chip" title={t("Open image")} onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); onOpen(mention); }}>{label}</button>;
 }
+
+/**
+ * True inside a quoted block (the comment editor's, `MarkdownBlocks quoted`): the block is shown
+ * as context, not used. A code block has no header, copy or fold, and a link reads as its text.
+ * They are not rendered, so they are neither in the tab order nor in the accessibility tree.
+ */
+const QuotedContext = createContext(false);
+const ReplyPartsContext = createContext<PartLookup | null>(null);
 
 type Katex = typeof import("katex").default;
 /** KaTeX is a fifth of the app's script: the first expression loads it (lib/katex.ts), and every later one has it at once. */
@@ -121,7 +132,7 @@ type MermaidRender = typeof import("../lib/mermaid.ts").renderMermaid;
 
 const loadMermaid: () => Promise<MermaidRender> = lazyChunk(() => import("../lib/mermaid.ts").then((module) => module.renderMermaid));
 
-function MermaidDiagram({ value }: { value: string }) {
+function MermaidDiagram({ value, source }: { value: string; source?: SourceLines }) {
   const t = useT();
   const dark = useDarkTheme();
   // a diagram drawn before is drawn at once, so the chat list mounting it again keeps its height
@@ -145,10 +156,10 @@ function MermaidDiagram({ value }: { value: string }) {
     return () => { live = false; window.clearTimeout(timer); };
   }, [value, dark, shown]);
   const { svg } = shown;
-  if (svg === null) return <CodeBlock language="mermaid" value={value} />;
+  if (svg === null) return <CodeBlock language="mermaid" value={value} firstLine={source === undefined ? undefined : source[0] + 1} />;
   return (
     <div className="markdown-mermaid-frame">
-      <div className="markdown-mermaid" onClick={() => setZoomed(true)} dangerouslySetInnerHTML={{ __html: svg }} />
+      <div className="markdown-mermaid" {...sourceAttributes(source)} onClick={(event) => { event.stopPropagation(); setZoomed(true); }} dangerouslySetInnerHTML={{ __html: svg }} />
       <button type="button" className="icon-button markdown-mermaid-zoom" onClick={() => setZoomed(true)} aria-label={t("Enlarge diagram")} title={t("Enlarge diagram")}>
         <Maximize2 aria-hidden="true" />
       </button>
@@ -320,6 +331,7 @@ function MarkdownFileButton({ path, open, children }: { path: string; open: (pat
 function Inline({ nodes, interactive = true, standalone = false }: { nodes: InlineNode[]; interactive?: boolean; standalone?: boolean }) {
   const context = useContext(OpenFileContext);
   const open = interactive ? context : null;
+  const quoted = useContext(QuotedContext);
   const imageResolver = useContext(MarkdownImageContext);
   const skillMatcher = useContext(SkillMatcherContext);
   const images = useContext(InlineImagesContext);
@@ -355,13 +367,13 @@ function Inline({ nodes, interactive = true, standalone = false }: { nodes: Inli
       case "code": {
         const file = fileUriPath(node.value);
         if (open !== null && file !== null) return <FilePathLink key={key} path={file} code open={open} />;
-        if (interactive && /^https?:\/\/\S+$/i.test(node.value)) return <ExternalLink kind="link" key={key} className="markdown-code-link" href={node.value} onClick={webClick(node.value)}><code>{node.value}</code></ExternalLink>;
+        if (interactive && !quoted && /^https?:\/\/\S+$/i.test(node.value)) return <ExternalLink kind="link" key={key} className="markdown-code-link" href={node.value} onClick={webClick(node.value)}><code>{node.value}</code></ExternalLink>;
         if (open === null || !codeIsFilePath(node.value)) return <code key={key}>{node.value}</code>;
         return node.value.includes("/") ? <FilePathLink key={key} path={node.value} code open={open} /> : <CodeFileName key={key} name={node.value} open={open} />;
       }
       case "math": return <MathExpression key={key} value={node.value} dollar={node.dollar} />;
       case "image": {
-        return <span key={key}>{imageResolver === null
+        return <span key={key} data-markdown-copy={`![${node.alt}](${node.src})`}>{quoted || imageResolver === null
           ? <Inline key={key} nodes={node.fallback} interactive={interactive} />
           : <MarkdownImage src={node.src} alt={node.alt} width={node.width} resolve={imageResolver} interactive={interactive} standalone={standalone} fallback={<Inline nodes={node.fallback} interactive={interactive} />} />}</span>;
       }
@@ -373,7 +385,9 @@ function Inline({ nodes, interactive = true, standalone = false }: { nodes: Inli
         const compact = meta !== null && meta.shortLabel !== null && isBareUrlLink(node.children, node.href);
         const className = meta === null ? undefined : `markdown-ext-link is-${meta.kind}${compact ? " is-chip" : ""}`;
         const title = node.title ?? (compact ? node.href : undefined);
-        return <ExternalLink kind="link" key={key} className={className} href={node.href} title={title} onClick={webClick(node.href)}>
+        return quoted
+        ? <span key={key}><Inline nodes={node.children} interactive={false} standalone={standalone} /></span>
+        : <ExternalLink kind="link" key={key} className={className} href={node.href} title={title} onClick={webClick(node.href)}>
           {meta === null ? <Inline nodes={node.children} interactive={false} standalone={standalone} />
             : compact ? <><ExternalLinkIcon kind={meta.kind} /><span className="markdown-ext-label" data-raw-path={node.href}>{meta.shortLabel}</span></>
             : <ExternalLinkBody kind={meta.kind} nodes={node.children} standalone={standalone} />}
@@ -389,7 +403,14 @@ function Inline({ nodes, interactive = true, standalone = false }: { nodes: Inli
   })}</>;
 }
 
-function List({ block }: { block: ListBlock }) {
+/** The source lines an element was drawn from, for the file viewer's comments (lib/fileCommentDom.ts); none for the chat's blocks, which carry no `source`. */
+function sourceAttributes(source: SourceLines | undefined): { "data-source-line"?: number; "data-source-end"?: number } {
+  if (source === undefined) return {};
+  return source[1] > source[0] ? { "data-source-line": source[0], "data-source-end": source[1] } : { "data-source-line": source[0] };
+}
+
+/** A task item's box stands in for its bullet. */
+function List({ block, path, commentable }: { block: ListBlock; path: number[]; commentable: boolean }) {
   const Tag = block.ordered ? "ol" : "ul";
   // the widest number's digits: its marker sets the list's indent (ChatView.css). The browser counts
   // from 1 when `start` is past a 32-bit integer, so such a start sets no wider indent
@@ -401,21 +422,9 @@ function List({ block }: { block: ListBlock }) {
   const digits = block.ordered ? String(widest).length : 1;
   // a task's box hangs in the indent too, so a list holding one is indented for it (ChatView.css)
   const tasks = block.items.some((item) => item.checked !== undefined);
-  const t = useT();
-  const id = useId();
   return (
     <Tag className={tasks ? "markdown-list markdown-task-list" : "markdown-list"} start={block.ordered ? block.start : undefined} style={digits > 1 ? { "--markdown-list-digits": digits } as CSSProperties : undefined}>
-      {block.items.map((item, index) => (
-        <li key={index} value={block.ordered ? item.number : undefined} className={item.checked === undefined ? undefined : "markdown-task"}>
-          {/* a task's box shows its state; the agent's text owns it, so it cannot be ticked here. Drawn,
-              not an <input>: a disabled checkbox is greyed by the browser and ignores the accent. It is
-              named by the item's text, or, with none (`- [ ]`), as an empty task */}
-          {item.checked !== undefined && <span className="markdown-task-box" role="checkbox" aria-checked={item.checked} aria-disabled="true"
-            aria-labelledby={item.content.length === 0 ? undefined : `${id}-${index}`} aria-label={item.content.length === 0 ? t("Empty task") : undefined}>{item.checked && <Check aria-hidden="true" />}</span>}
-          {item.checked === undefined ? <Inline nodes={item.content} /> : <span id={`${id}-${index}`}><Inline nodes={item.content} /></span>}
-          {item.blocks !== undefined && <Blocks blocks={item.blocks} />}
-        </li>
-      ))}
+      {block.items.map((_, index) => <ItemView key={index} list={block} index={index} path={[...path, index]} commentable={commentable} />)}
     </Tag>
   );
 }
@@ -439,8 +448,36 @@ function parseFenceInfo(info: string): { lang: string; title: string | null } {
   return { lang, title: null };
 }
 
-function CodeBlock({ language, value }: { language: string; value: string }) {
+/** One list item, with its own source lines separate from any nested blocks. */
+function ItemView({ list, index, path, commentable }: { list: ListBlock; index: number; path: number[]; commentable: boolean }) {
+  const item = list.items[index]!;
+  const comment = useCommentable(path, commentable);
+  const id = useId();
   const t = useT();
+  // `list-style` only works on the <li>, so the task class stays there; the comment's classes go on the wrapper
+  return (
+    <li value={list.ordered ? item.number : undefined} className={item.checked === undefined ? undefined : "markdown-task"}>
+      <div ref={comment.ref} className={comment.className === undefined ? "markdown-item" : `markdown-item ${comment.className}`} {...sourceAttributes(item.source)}>
+        {/* a task's box shows its state; the agent's text owns it, so it cannot be ticked here. Drawn,
+            not an <input>: a disabled checkbox is greyed by the browser and ignores the accent.
+            An item without text is named as an empty task instead of referencing an empty label */}
+        {item.checked !== undefined && <span className="markdown-task-box" role="checkbox" aria-checked={item.checked} aria-disabled="true" aria-labelledby={item.content.length === 0 ? undefined : id} aria-label={item.content.length === 0 ? t("Empty task") : undefined}>{item.checked && <Check aria-hidden="true" />}</span>}
+        {item.checked === undefined ? <Inline nodes={item.content} /> : <span id={id}><Inline nodes={item.content} /></span>}
+      </div>
+      {item.blocks !== undefined && <Blocks blocks={item.blocks} path={path} commentable={commentable} />}
+    </li>
+  );
+}
+
+/**
+ * `firstLine`: the file line of the block's first line, in the file viewer's preview (its `.hl-line`s carry their
+ * lines). There a folded block's "Show all" names the block's last line (`data-fold-end`), so the viewer's walk can
+ * unfold the block that hides a comment's lines (`unfoldAt`); not as `data-source-line`, which would make the button a
+ * line element of its own.
+ */
+function CodeBlock({ language, value, firstLine }: { language: string; value: string; firstLine?: number }) {
+  const t = useT();
+  const quoted = useContext(QuotedContext);
   const open = useContext(OpenFileContext);
   const { lang: parsedLang, title: fenceTitle } = parseFenceInfo(language);
   const grammar = languageForFence(parsedLang);
@@ -457,6 +494,7 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
   const typed = (code: string): string => images === null ? code : images.restore(code);
   const shown = folded ? fold.head : value;
   const named = images?.split(shown) ?? [];
+  /** Copies the whole block, folded lines included, and flips the button to "copied" for a moment. */
   const copy = async (): Promise<void> => {
     const ok = await copyText(typed(value));
     setCopied(ok);
@@ -464,6 +502,7 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
     if (ok) window.setTimeout(() => setCopied(false), 1500);
   };
   const folding = useRef(false);
+  /** Shows all lines or folds them again; after folding, the block's top is brought back into view. */
   const toggle = (): void => {
     folding.current = expanded;
     setExpanded(!expanded);
@@ -476,8 +515,10 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
   const [wrapped, setWrapped] = useState(false);
   const fenceLang = parsedLang || "text";
   const lineCount = value.length === 0 ? 0 : value.replace(/\n$/, "").split("\n").length;
+  // quoted: the whole block, without header, copy or fold
+  if (quoted) return <div className="markdown-code" data-language={language || "text"}><pre><code>{value}</code></pre></div>;
   return (
-    <div className={`markdown-code${wrapped ? " is-wrapped" : ""}`} ref={block}>
+    <div className={`markdown-code${wrapped ? " is-wrapped" : ""}`} data-language={language || "text"} ref={block}>
       <div className="markdown-code-header">
         <span className="markdown-code-meta">
           <span>{fenceTitle ?? fenceLang}</span>
@@ -497,10 +538,10 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
       {copyFailed && <p className="markdown-code-error" role="alert">{t("Couldn't copy. Select the text and copy it manually.")}</p>}
       {images !== null && named.some((piece) => typeof piece !== "string")
         ? <pre className="hl-code"><code>{named.map((piece, index) => typeof piece === "string" ? <Fragment key={index}>{linkFilePaths(piece, plain ? open : null)}</Fragment> : <ImageChip key={index} mention={piece} onOpen={images.open} />)}</code></pre>
-        : <HighlightedCode code={shown} language={grammar} limit={CHAT_HIGHLIGHT_LIMIT} open={plain ? open : null} />}
+        : <HighlightedCode code={shown} language={grammar} limit={CHAT_HIGHLIGHT_LIMIT} firstLine={firstLine} open={plain ? open : null} />}
       {folded && tail.findable && <span ref={tail.ref} className="markdown-code-tail">{typed(value.slice(fold.head.length))}</span>}
       {fold !== null && (
-        <button type="button" className="markdown-code-more" aria-expanded={expanded} onClick={toggle}>
+        <button type="button" className="markdown-code-more" aria-expanded={expanded} data-fold-end={firstLine === undefined ? undefined : firstLine + fold.lines - 1} onClick={toggle}>
           {expanded ? t("Show less") : t("Show all {n} lines", { n: fold.lines })}
         </button>
       )}
@@ -508,7 +549,8 @@ function CodeBlock({ language, value }: { language: string; value: string }) {
   );
 }
 
-function TableBlock({ block }: { block: Extract<MarkdownBlock, { type: "table" }> }) {
+/** `rowLine`: a row's file line in a file's Preview (the header row is 0), for comments on it */
+function TableBlock({ block, rowLine = () => ({}) }: { block: Extract<MarkdownBlock, { type: "table" }>; rowLine?: (row: number) => { "data-source-line"?: number } }) {
   const t = useT();
   const [copied, setCopied] = useState<"md" | "csv" | null>(null);
   const copy = async (format: "md" | "csv"): Promise<void> => {
@@ -521,8 +563,8 @@ function TableBlock({ block }: { block: Extract<MarkdownBlock, { type: "table" }
   return (
     <div className="markdown-table-card">
       <div className="markdown-table-wrap">
-        <table><thead><tr>{block.header.map((cell, cellIndex) => <th key={cellIndex}><Inline nodes={cell} /></th>)}</tr></thead>
-          <tbody>{block.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}><Inline nodes={cell} /></td>)}</tr>)}</tbody>
+        <table><thead><tr {...rowLine(0)}>{block.header.map((cell, cellIndex) => <th key={cellIndex}><Inline nodes={cell} /></th>)}</tr></thead>
+          <tbody>{block.rows.map((row, rowIndex) => <tr key={rowIndex} {...rowLine(rowIndex + 1)}>{row.map((cell, cellIndex) => <td key={cellIndex}><Inline nodes={cell} /></td>)}</tr>)}</tbody>
         </table>
       </div>
       <div className="markdown-table-bar">
@@ -585,10 +627,11 @@ const ALERT_ICONS: Record<MarkdownAlertKind, typeof Info> = {
   caution: OctagonAlert,
 };
 
-function BlockquoteBlock({ blocks }: { blocks: MarkdownBlock[] }) {
+/** A quote, or a GitHub alert (`> [!NOTE]`); commentable as one block (`commentRef`, `className`), nothing in it on its own. */
+function BlockquoteBlock({ blocks, path = NO_PATH, commentRef, className }: { blocks: MarkdownBlock[]; path?: number[]; commentRef?: (node: HTMLElement | null) => void; className?: string }) {
   const t = useT();
   const alert = useMemo(() => extractMarkdownAlert(blocks), [blocks]);
-  if (alert === null) return <blockquote><Blocks blocks={blocks} /></blockquote>;
+  if (alert === null) return <blockquote ref={commentRef} className={className}><Blocks blocks={blocks} path={path} commentable={false} /></blockquote>;
   const Icon = ALERT_ICONS[alert.kind];
   const label = alert.kind === "note" ? t("Note|markdown alert")
     : alert.kind === "tip" ? t("Tip")
@@ -596,50 +639,138 @@ function BlockquoteBlock({ blocks }: { blocks: MarkdownBlock[] }) {
     : alert.kind === "warning" ? t("Warning")
     : t("Caution");
   return (
-    <div role="note" className={`markdown-alert is-${alert.kind}`} data-markdown-alert={alert.kind}>
+    <div ref={commentRef} role="note" className={`markdown-alert is-${alert.kind}${className ? ` ${className}` : ""}`} data-markdown-alert={alert.kind}>
       <p className="markdown-alert-title"><Icon aria-hidden="true" /><span>{label}</span></p>
-      {alert.blocks.length > 0 && <Blocks blocks={alert.blocks} />}
+      {alert.blocks.length > 0 && <Blocks blocks={alert.blocks} path={path} commentable={false} />}
     </div>
   );
 }
 
-function Blocks({ blocks }: { blocks: MarkdownBlock[] }) {
-  const visualizations = new Map<string, number>();
+const NO_PATH: number[] = [];
+
+/**
+ * `path` locates the blocks inside the reply part (a list item's index is part of it), which is
+ * how a comment finds its block again. Inside a blockquote nothing is commentable on its own:
+ * the quote is one block.
+ */
+function Blocks({ blocks, path = NO_PATH, commentable = true }: { blocks: MarkdownBlock[]; path?: number[]; commentable?: boolean }) {
+  return <>{blocks.map((block, index) => <BlockView key={`${block.type}-${index}`} block={block} path={[...path, index]} commentable={commentable} />)}</>;
+}
+
+/**
+ * One block at `path`, commentable unless it is a rule; a list carries its comments on its items.
+ * A block of the file viewer's preview (one with `source`)
+ * writes its source lines on the elements a selection maps to lines: a heading, each line of a
+ * paragraph, each table row, each code line, a formula. The viewer draws nothing in it of the comments: their text is
+ * highlighted and their pins lie in its pin layer (FileComments.tsx).
+ */
+function BlockView({ block, path, commentable }: { block: MarkdownBlock; path: number[]; commentable: boolean }): ReactNode {
+  const quoted = useContext(QuotedContext);
   const images = useContext(InlineImagesContext);
-  // a block naming a user message's image shows it as its chip in a code block, whatever its language
-  const namesImage = (value: string): boolean => images !== null && images.split(value).some((piece) => typeof piece !== "string");
-  return <>{blocks.map((block, index): ReactNode => {
-    const key = `${block.type}-${index}`;
-    switch (block.type) {
-      case "visualization": {
-        const occurrence = visualizations.get(block.path) ?? 0;
-        visualizations.set(block.path, occurrence + 1);
-        return <Visualization key={`visualization-${block.path}-${occurrence}`} {...block} />;
-      }
-      case "heading":
-        return <h3 key={key} className={`markdown-h${block.level}${block.align ? " markdown-center" : ""}`} aria-level={Math.min(block.level + 2, 6)}><Inline nodes={block.content} /></h3>;
-      case "paragraph":
-        return <p key={key} className={block.align ? "markdown-center" : undefined}>{block.lines.map((line, lineIndex) => <span key={lineIndex}><Inline nodes={line} standalone={standaloneImage(line)} />{lineIndex < block.lines.length - 1 && <br />}</span>)}</p>;
-      case "list": return <List key={key} block={block} />;
-      case "blockquote": return <BlockquoteBlock key={key} blocks={block.blocks} />;
-      case "code": {
-        const fenceLang = parseFenceInfo(block.language).lang;
-        return namesImage(block.value) ? <CodeBlock key={key} language={block.language} value={block.value} />
-          : fenceLang === "mermaid"
-          ? <MermaidDiagram key={key} value={block.value} />
-          : fenceLang.toLowerCase() === "svg"
-            ? <SvgFigure key={key} value={block.value} />
-            // a ```math fence (GitHub's form) is display math; one KaTeX cannot draw stays the code block it is
-            : fenceLang === "math"
-              ? <MathExpression key={key} value={block.value} displayMode fallback={<CodeBlock language={block.language} value={block.value} />} />
-              : <CodeBlock key={key} language={block.language} value={block.value} />;
-      }
-      case "math": return namesImage(block.value) ? <CodeBlock key={key} language="math" value={block.value} />
-        : <MathExpression key={key} value={block.value} displayMode dollar={block.dollar} oneLine={block.oneLine} />;
-      case "hr": return <hr key={key} />;
-      case "table": return <TableBlock key={key} block={block} />;
+  // a visualization card is a button to the file viewer, not text a comment could quote
+  const comment = useCommentable(path, commentable && block.type !== "hr" && block.type !== "list" && block.type !== "visualization");
+  const { className, ref } = comment;
+  switch (block.type) {
+    case "heading": {
+      // agent headings are h3 whatever the agent wrote: the app's own h1/h2 (Brand, the dialog
+      // titles) stay the outline above them. The level rides on a class, so the stylesheet
+      // keeps drawing each level as it did (ChatView.css `.markdown-h1`...`.markdown-h6`), and on
+      // aria-level, so a screen reader keeps the text's own levels apart below the app's: its # is
+      // level 3, its ## level 4, on to the deepest level there is
+      const level = `markdown-h${block.level}${block.align ? " markdown-center" : ""}`;
+      return <h3 ref={ref} data-markdown-heading={block.level} className={className ? `${level} ${className}` : level} aria-level={Math.min(block.level + 2, 6)} {...sourceAttributes(block.source)}><Inline nodes={block.content} /></h3>;
     }
-  })}</>;
+    case "paragraph": {
+      const lineNumbers = block.lineNumbers;
+      const paragraphClass = [className, block.align ? "markdown-center" : undefined].filter(Boolean).join(" ") || undefined;
+      // Exact Markdown lines live on their spans; annotating the paragraph too would
+      // make a selection on one line also intersect the whole paragraph's range.
+      return <p ref={ref} className={paragraphClass} {...sourceAttributes(lineNumbers === undefined ? block.source : undefined)}>{block.lines.map((line, lineIndex) => {
+        const fileLine = lineNumbers?.[lineIndex];
+        return <span key={lineIndex} {...sourceAttributes(fileLine === undefined ? undefined : [fileLine, fileLine])}><Inline nodes={line} standalone={standaloneImage(line)} />{lineIndex < block.lines.length - 1 && <br />}</span>;
+      })}</p>;
+    }
+    case "list": return <List block={block} path={path} commentable={commentable} />;
+    case "blockquote": return <BlockquoteBlock blocks={block.blocks} path={path} commentRef={ref} className={className} />;
+    case "hr": return <hr />;
+    case "visualization": return <Visualization {...block} />;
+    default: {
+      const rowLine = (row: number): { "data-source-line"?: number } => {
+        const line = block.type === "table" ? block.rowLines?.[row] : undefined;
+        return line === undefined ? {} : { "data-source-line": line };
+      };
+      // a block naming a user message's image shows it as its chip in a code block, whatever its language
+      const namingImage = (block.type === "code" || block.type === "math") && images !== null && images.split(block.value).some((piece) => typeof piece !== "string") ? block : null;
+      // a fence's language is its info string's first word: `ts title="app.ts"` is TypeScript with a title
+      const fenceLang = block.type === "code" ? parseFenceInfo(block.language).lang : "";
+      const firstLine = block.type !== "table" && block.source !== undefined ? block.source[0] + 1 : undefined;
+      const body = namingImage !== null ? <CodeBlock language={namingImage.type === "math" ? "math" : namingImage.language} value={namingImage.value} />
+        : block.type === "code" ? (fenceLang === "mermaid" && !quoted
+        ? <MermaidDiagram value={block.value} source={block.source} />
+        : fenceLang.toLowerCase() === "svg" && !quoted
+          ? <SvgFigure value={block.value} />
+          : fenceLang === "math" && !quoted
+            ? <MathExpression value={block.value} displayMode fallback={<CodeBlock language={block.language} value={block.value} firstLine={firstLine} />} />
+            : <CodeBlock language={block.language} value={block.value} firstLine={firstLine} />)
+        : block.type === "math" ? <MathExpression value={block.value} displayMode dollar={block.dollar} oneLine={block.oneLine} />
+        : <TableBlock block={block} rowLine={rowLine} />;
+      // a code block, a table or a formula is commentable on a host around it. The
+      // host is there whether or not the block is commentable, so a reply turning final (or live
+      // again) keeps the same element, and a code block the reader unfolded stays unfolded.
+      // A formula's host carries its range. Diagrams carry theirs only once rendered;
+      // fallback code and tables instead expose their individual source lines.
+      if (block.type === "code" && block.source !== undefined) return body;
+      return <div ref={ref} className={className === undefined ? "markdown-block" : `markdown-block ${className}`} {...(block.type === "math" ? sourceAttributes(block.source) : {})}>{body}</div>;
+    }
+  }
+}
+
+interface Commentable {
+  /** undefined where the block is not commentable */
+  className: string | undefined;
+  /** on the block's element: where it is commentable, the selection and click handlers find its target from it */
+  ref: (node: HTMLElement | null) => void;
+}
+
+/**
+ * What makes the block at `path` commentable; nothing where it is not (outside a final answer,
+ * inside a blockquote, a rule). Its target is the reply's part at `path` (`ReplyPartsContext`; a
+ * list item's path ends in its index). A comment is made by selecting text in the block or by
+ * clicking it (ChatView), which finds the block's target through the element `ref` registers. The
+ * block draws nothing of its comments: their text is highlighted (lib/commentHighlight.ts), which
+ * looks for the parts some comment covers (`is-commented`), and their pins lie in the chat's pin
+ * layer (CommentPins.tsx). With comments turned off no part is commented, whatever is stored (`BlockCommentStore.setEnabled`).
+ */
+function useCommentable(path: number[], enabled: boolean): Commentable {
+  const reply = useContext(BlockCommentContext);
+  const parts = useContext(ReplyPartsContext);
+  const target = enabled && reply !== null ? parts?.get(partAnchor(reply, path))?.target ?? null : null;
+  const touched = usePartTouched(reply?.owner ?? "", target, parts);
+  // registered while mounted and commentable, and taken out when either ends
+  const registered = useRef<HTMLElement | null>(null);
+  const ref = useCallback((node: HTMLElement | null) => {
+    if (registered.current !== null) forgetCommentPart(registered.current);
+    registered.current = node;
+    if (node !== null && target !== null && reply !== null && parts !== null) rememberCommentPart(node, { owner: reply.owner, target, parts });
+  }, [reply, target, parts]);
+  if (target === null || reply === null) return { className: undefined, ref };
+  // commented: some comment covers some of its text
+  return { className: `is-commentable${touched ? " is-commented" : ""}`, ref };
+}
+
+/**
+ * Blocks already parsed, as the chat shows them: a comment's block in the comment editor. With
+ * `quoted` they show as a quote, without anything to press: no code header, copy or fold, links
+ * as their text, file paths as plain text or code.
+ */
+export function MarkdownBlocks({ blocks, quoted = false }: { blocks: MarkdownBlock[]; quoted?: boolean }) {
+  // the editor is portalled out of a reply but inherits its context: nothing commentable inside it
+  const content = <div className="markdown"><Blocks blocks={blocks} /></div>;
+  return (
+    <BlockCommentContext.Provider value={null}><ReplyPartsContext.Provider value={null}>
+      {quoted ? <QuotedContext.Provider value><OpenFileContext.Provider value={null}>{content}</OpenFileContext.Provider></QuotedContext.Provider> : content}
+    </ReplyPartsContext.Provider></BlockCommentContext.Provider>
+  );
 }
 
 /**
@@ -686,13 +817,15 @@ export const Markdown = memo(function Markdown({ children, className, html = fal
   // Once a mounted instance renders via block-splitting while streaming, keep that tree shape
   // when streaming finishes so settled text nodes never unmount and drop an active selection.
   const keepSplitTree = useRef(false);
+  // a final reply that takes comments is drawn whole (ParsedMarkdown): its parts are found from all its blocks
+  const commenting = useContext(BlockCommentContext) !== null;
   // Render each snapshot or socket update in its own commit. A timer revealing more words later
   // grows the row outside the transcript's layout pass and can paint new text below the fold.
   const splitBlocks = useMemo(
-    () => ((streaming || keepSplitTree.current) && held === null ? splitStreamingMarkdownBlocks(children) : null),
-    [streaming, held, children],
+    () => ((streaming || keepSplitTree.current) && held === null && !commenting ? splitStreamingMarkdownBlocks(children) : null),
+    [streaming, held, children, commenting],
   );
-  const useIncremental = (streaming || keepSplitTree.current) && held === null && splitBlocks !== null && splitBlocks.length >= 1;
+  const useIncremental = (streaming || keepSplitTree.current) && held === null && !commenting && splitBlocks !== null && splitBlocks.length >= 1;
   if (streaming && useIncremental) keepSplitTree.current = true;
   const blocks = useMemo(() => {
     if (useIncremental) return null;
@@ -710,9 +843,9 @@ export const Markdown = memo(function Markdown({ children, className, html = fal
   const wrapperClass = className === undefined ? "markdown" : `markdown ${className}`;
   return (
     <SkillMatcherContext.Provider value={skills ?? around}>
-      <div className={wrapperClass} data-streaming={animateStreaming ? "true" : undefined}>
-        {useIncremental ? (
-          splitBlocks.map((blockSource, index) => (
+      {useIncremental ? (
+        <div className={wrapperClass} data-streaming={animateStreaming ? "true" : undefined}>
+          {splitBlocks.map((blockSource, index) => (
             <SettledMarkdownBlock
               key={index}
               source={blockSource}
@@ -720,11 +853,11 @@ export const Markdown = memo(function Markdown({ children, className, html = fal
               visualizations={visualizations}
               active={streaming && index === splitBlocks.length - 1}
             />
-          ))
-        ) : (
-          <Blocks blocks={blocks!} />
-        )}
-      </div>
+          ))}
+        </div>
+      ) : (
+        <ParsedMarkdown blocks={blocks!} className={className} streaming={animateStreaming} />
+      )}
     </SkillMatcherContext.Provider>
   );
 });
@@ -795,10 +928,13 @@ export const InlineMarkdown = memo(function InlineMarkdown({ children }: { child
   return <Inline nodes={nodes} interactive={false} />;
 });
 
-export const ParsedMarkdown = memo(function ParsedMarkdown({ blocks, className }: { blocks: MarkdownBlock[]; className?: string }) {
-  return <div className={className === undefined ? "markdown" : `markdown ${className}`}><Blocks blocks={blocks} /></div>;
-});
-
+/**
+ * Markdown parsed elsewhere, rendered as `Markdown` renders its text: the file viewer parses a file
+ * in a worker, so a file the parser is slow on cannot hold the page. Blocks with their `source`
+ * (`parseMarkdownWithLines`, as the file viewer's are) write the lines they come from on their
+ * elements, where a file comment finds the lines it is on; the chat's blocks carry none, so its DOM stays as it was. The ref is the `.markdown` root: the file viewer's
+ * comments measure selections in it.
+ */
 const BlockChunk = memo(function BlockChunk({ blocks }: { blocks: MarkdownBlock[] }) {
   return <Blocks blocks={blocks} />;
 });
@@ -807,7 +943,7 @@ const BlockChunk = memo(function BlockChunk({ blocks }: { blocks: MarkdownBlock[
  * `ParsedMarkdown` drawn a chunk of blocks per task (previewChunks), for a whole file's Preview: up
  * to PREVIEW_ELEMENT_LIMIT elements drawn and laid out in one task held a slow page past a second.
  */
-export const ProgressiveMarkdown = memo(function ProgressiveMarkdown({ blocks, className }: { blocks: MarkdownBlock[]; className?: string }) {
+export const ProgressiveMarkdown = memo(forwardRef<HTMLDivElement, { blocks: MarkdownBlock[]; className?: string }>(function ProgressiveMarkdown({ blocks, className }, ref) {
   const chunks = useMemo(() => previewChunks(blocks), [blocks]);
   const [drawn, setDrawn] = useState<{ blocks: MarkdownBlock[]; count: number }>({ blocks, count: 1 });
   const count = drawn.blocks === blocks ? drawn.count : 1;
@@ -816,7 +952,16 @@ export const ProgressiveMarkdown = memo(function ProgressiveMarkdown({ blocks, c
     const timer = setTimeout(() => setDrawn({ blocks, count: count + 1 }), 0);
     return () => clearTimeout(timer);
   }, [blocks, chunks.length, count]);
-  return <div className={className === undefined ? "markdown" : `markdown ${className}`} data-drawn={count >= chunks.length ? "complete" : "partial"}>
+  return <div ref={ref} className={className === undefined ? "markdown" : `markdown ${className}`} data-drawn={count >= chunks.length ? "complete" : "partial"}>
     {chunks.slice(0, count).map((chunk, index) => <BlockChunk key={index} blocks={chunk} />)}
   </div>;
-});
+}));
+export const ParsedMarkdown = memo(forwardRef<HTMLDivElement, { blocks: MarkdownBlock[]; className?: string; streaming?: boolean }>(function ParsedMarkdown({ blocks, className, streaming = false }, ref) {
+  // a final reply part: a selection that comments stays inside one (lib/commentSelection.ts)
+  const reply = useContext(BlockCommentContext);
+  // the same targets across renders while the reply and its text stay: a part re-renders only for its own comments
+  const parts = useMemo(() => reply === null ? null : replyParts(reply, blocks), [reply, blocks]);
+  return <ReplyPartsContext.Provider value={parts}>
+    <div ref={ref} className={className === undefined ? "markdown" : `markdown ${className}`} data-comment-root={reply === null ? undefined : ""} data-streaming={streaming ? "true" : undefined}><Blocks blocks={blocks} /></div>
+  </ReplyPartsContext.Provider>;
+}));

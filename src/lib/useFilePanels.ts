@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Machine } from "../../shared/protocol.ts";
+import { CHANGED_ATTR, changedField, revealField } from "./commentDom.ts";
+import type { FileComment } from "./fileComments.ts";
+import type { Settings } from "./settings.ts";
 import { LOCAL_MACHINE } from "../../shared/machines.ts";
-import { openPresentation, type FilePresentation } from "./filePresentation.ts";
-import { sheetStep } from "./historyKeys.ts";
-import { backUnderCurrentEntry } from "./historyNavigation.ts";
 import type { RepoDiffTarget } from "./repoDiff.ts";
-import { useFocusReturn } from "./useFocusTrap.ts";
 import { useFileViewer } from "./useFileViewer.ts";
 import { useRepoDiffViewer } from "./useRepoDiffViewer.ts";
 import { useWebPanel } from "./useWebPanel.ts";
-import type { Settings } from "./settings.ts";
+import type { WorkspaceFileIntent } from "./workspaceBrowser.ts";
 
-export interface FilePanelsParams {
+interface FilePanelsParams {
+  machines: readonly Machine[];
   settings: Settings;
   filePanelAvailable: boolean;
   selectedPaneId: string | null;
@@ -36,15 +36,27 @@ function sameClosedPanel(a: ClosedPanel, b: ClosedPanel): boolean {
   }
 }
 
-/**
- * The viewer's React key: a path is read from its pane's folder, so two panes' files of the same path
- * are two files, and a switch from one to the other must not keep the first one's loaded content.
- */
-export const fileViewerKey = (preview: { machineId: string; paneId: string | null; path: string }): string =>
-  `${preview.machineId}\n${preview.paneId ?? ""}\n${preview.path}`;
-
-export function useFilePanels({ settings, filePanelAvailable, selectedPaneId, selectedMachineId }: FilePanelsParams) {
+export function useFilePanels({ machines, settings, filePanelAvailable, selectedPaneId, selectedMachineId }: FilePanelsParams) {
+  // One Files browser, whether opened from its button, a path link or a comment.
   const [filesOpen, setFilesOpen] = useState(false);
+  const [filesTarget, setFilesTarget] = useState<{ machineId: string; paneId: string; start: string } | null>(null);
+  const canLeaveFiles = useCallback(() => {
+    const field = changedField(document.querySelector(".files-dialog"));
+    if (field === null) return true;
+    revealField(field);
+    return false;
+  }, []);
+  const openFilesFor = useCallback((paneId: string, machineId: string, intent: WorkspaceFileIntent) => {
+    if (!canLeaveFiles()) return;
+    const pane = machines.find((machine) => machine.id === machineId)?.snapshot?.panes.find((pane) => pane.pane_id === paneId);
+    setFilesTarget({ machineId, paneId, start: pane?.foreground_cwd ?? pane?.cwd ?? "" });
+    setDiffCommentView(null);
+    setFilesIntent(intent);
+    setFilesOpen(true);
+  }, [machines, canLeaveFiles]);
+  const [filesIntent, setFilesIntent] = useState<WorkspaceFileIntent>("browse");
+  const [diffCommentView, setDiffCommentView] = useState<{ paneId: string; machineId: string; comment: FileComment } | null>(null);
+  // the panels closed most recently, newest last, for Reopen closed panel
   const [canReopenPanel, setCanReopenPanel] = useState(false);
   const closedPanels = useRef<ClosedPanel[]>([]);
   const rememberClosedPanel = useCallback((panel: ClosedPanel) => {
@@ -55,105 +67,35 @@ export function useFilePanels({ settings, filePanelAvailable, selectedPaneId, se
     if (stack.length > CLOSED_PANELS_KEPT) stack.shift();
     setCanReopenPanel(true);
   }, []);
-  const { viewing, openFile: openPreview, closeFile: closePreview, setPresentation, releaseFile, hideFile, fileFromPop } = useFileViewer();
-  const { viewing: diffViewing, openDiff, closeDiff: closeRepoDiff, releaseDiff } = useRepoDiffViewer();
+  const { viewing, openFile, closeFile: closePreview, releaseFile, hideFile, fileFromPop } = useFileViewer(canLeaveFiles);
   const closeFile = useCallback(() => {
     if (viewing !== null) rememberClosedPanel({ kind: "file", preview: viewing });
     closePreview();
   }, [viewing, rememberClosedPanel, closePreview]);
-  const closeDiff = useCallback(() => {
-    if (diffViewing !== null) rememberClosedPanel({ kind: "diff", target: diffViewing });
-    closeRepoDiff();
-  }, [diffViewing, rememberClosedPanel, closeRepoDiff]);
-  const presentation = viewing?.presentation ?? openPresentation(viewing?.path ?? "", settings.fileOpen);
-  const fileDocked = filePanelAvailable && presentation === "panel";
-  const filesDocked = filePanelAvailable && settings.filesPanel;
-  useEffect(() => {
-    if (viewing !== null && fileDocked && !filesDocked) setFilesOpen(false);
-  }, [viewing, fileDocked, filesDocked]);
-  const { webPage, openWebPage: openWebPanel, closeWebPage: closeWebPanel, yieldEntry, holdsEntry } = useWebPanel({ settings, filePanelAvailable });
-  const closeWebPage = useCallback((replace = false) => {
-    if (!replace && webPage !== null) rememberClosedPanel({ kind: "web", uri: webPage });
-    closeWebPanel(replace);
-  }, [webPage, rememberClosedPanel, closeWebPanel]);
-  const openWebPage = useCallback((uri: string, shiftKey: boolean, machineId: string, reopening = false) =>
-    openWebPanel(uri, shiftKey, machineId, viewing !== null && fileDocked ? releaseFile : undefined, reopening),
-  [openWebPanel, viewing, fileDocked, releaseFile]);
-  const openFile = useCallback((preview: Parameters<typeof openPreview>[0], replace = false) => {
-    const docks = filePanelAvailable && (preview.presentation ?? openPresentation(preview.path, settings.fileOpen)) === "panel";
-    openPreview(preview, (docks && webPage !== null && yieldEntry()) || replace);
-  }, [openPreview, filePanelAvailable, settings.fileOpen, webPage, yieldEntry]);
-  useEffect(() => {
-    if (viewing !== null && fileDocked && webPage !== null) closeWebPage(true);
-  }, [viewing, fileDocked, webPage, closeWebPage]);
-  const filesCovered = (viewing !== null && fileDocked) || webPage !== null;
-  const revealFiles = useCallback(() => {
-    setFilesOpen(true);
-    if (!filesDocked) return;
-    if (viewing !== null && fileDocked) closeFile();
-    else if (webPage !== null) closeWebPage();
-  }, [filesDocked, viewing, fileDocked, closeFile, webPage, closeWebPage]);
-  useFocusReturn(filesOpen && filesDocked);
-  // Files closes with the dock it lived in when the window narrows: a dialog mounted then would come up
-  // under a popup file or web page already open and take their focus and Escape
-  const wasDocked = useRef(filesDocked);
-  useEffect(() => {
-    if (wasDocked.current && !filesDocked) setFilesOpen(false);
-    wasDocked.current = filesDocked;
-  }, [filesDocked]);
-  useFocusReturn(viewing !== null && fileDocked);
-  // a collapse (below) whose two steps back have not landed: a second click on Show beside the
-  // pane, or the kind correction in the same moment, must not queue two steps more and the file twice
-  const collapsing = useRef(false);
-  useEffect(() => { if (viewing === null && diffViewing === null) collapsing.current = false; }, [viewing, diffViewing]);
-  const presentFile = useCallback((next: FilePresentation) => {
-    if (collapsing.current) return;
-    if (next === "panel" && filePanelAvailable && diffViewing !== null && viewing !== null) {
-      // Collapse the stacked diff and popup to one panel entry. Pushing from their opener
-      // also discards the old forward entries, so Forward cannot resurrect the popup or diff.
-      const preview = { ...viewing, presentation: next };
-      collapsing.current = true;
-      window.addEventListener("popstate", () => {
-        collapsing.current = false;
-        releaseDiff();
-        openFile(preview);
-      }, { once: true });
-      window.history.go(-2 - (sheetStep.goingBack(window.history.state) ? 1 : 0));
-    } else if (next === "panel" && filePanelAvailable && viewing !== null && webPage !== null && holdsEntry()) {
-      const preview = { ...viewing, presentation: next };
-      collapsing.current = true;
-      const land = (): void => {
-        collapsing.current = false;
-        openFile(preview);
-      };
-      window.addEventListener("popstate", land, { once: true });
-      // a step back the browser refuses lands nowhere: the file stays a popup and the toggle is free again
-      backUnderCurrentEntry(2)?.catch(() => { window.removeEventListener("popstate", land); collapsing.current = false; });
-    } else setPresentation(next);
-  }, [filePanelAvailable, diffViewing, viewing, releaseDiff, openFile, setPresentation, webPage, holdsEntry]);
-  const openDiffFile = useCallback(async (preview: Parameters<typeof openPreview>[0]) => {
-    const docks = filePanelAvailable && openPresentation(preview.path, settings.fileOpen) === "panel";
-    if (!docks || webPage === null || !holdsEntry()) return false;
-    if (collapsing.current) return true;
-    collapsing.current = true;
-    const land = (): void => {
-      collapsing.current = false;
-      openFile(preview);
+  // Match upstream's Files list: a pane/PC switch starts at the newly selected pane.
+  // An explicit preview retains its own history owner. A dirty editor must finish before
+  // its browser can be replaced; observe the editor so saving/discarding catches up at once.
+  useLayoutEffect(() => {
+    if (!filesOpen || viewing !== null || diffCommentView !== null) return;
+    if (filesTarget?.machineId === selectedMachineId && filesTarget.paneId === selectedPaneId) return;
+    const follow = (): boolean => {
+      if (changedField(document.querySelector(".files-dialog")) !== null) return false;
+      const pane = machines.find((machine) => machine.id === selectedMachineId)?.snapshot?.panes.find((pane) => pane.pane_id === selectedPaneId);
+      setFilesTarget(pane ? { machineId: selectedMachineId, paneId: pane.pane_id, start: pane.foreground_cwd ?? pane.cwd ?? "" } : null);
+      setDiffCommentView(null);
+      setFilesIntent("browse");
+      return true;
     };
-    window.addEventListener("popstate", land, { once: true });
-    try {
-      await backUnderCurrentEntry(2);
-    } catch (error) {
-      window.removeEventListener("popstate", land);
-      collapsing.current = false;
-      throw error;
-    }
-    return true;
-  }, [filePanelAvailable, settings.fileOpen, webPage, holdsEntry, openFile]);
-  const reportFileKind = useCallback((kind: FilePresentation) => {
-    const wanted = settings.fileOpen === "panel" ? kind : "popup";
-    if (viewing !== null && viewing.presentation === undefined && wanted !== openPresentation(viewing.path, settings.fileOpen)) presentFile(wanted);
-  }, [viewing, presentFile, settings.fileOpen]);
+    if (follow()) return;
+    const surface = document.querySelector(".files-dialog");
+    if (surface === null) return;
+    const observer = new MutationObserver(() => { if (follow()) observer.disconnect(); });
+    observer.observe(surface, { childList: true, subtree: true, attributes: true, attributeFilter: [CHANGED_ATTR] });
+    return () => observer.disconnect();
+  }, [filesOpen, filesTarget, viewing, diffCommentView, selectedMachineId, selectedPaneId, machines]);
+  // Settings > Files > Reopen files on return (#3179): the file a tab switch left behind, by its
+  // pane, shown again when an in-app switch comes back to that pane. Back needs none of it: the file's
+  // own entry stays under the switch and shows the file again.
   const leftFiles = useRef(new Map<string, Preview>());
   useEffect(() => {
     if (viewing?.paneId) leftFiles.current.delete(paneKey(viewing.machineId, viewing.paneId));
@@ -185,13 +127,35 @@ export function useFilePanels({ settings, filePanelAvailable, selectedPaneId, se
     leftFiles.current.delete(key);
     openFile(left);
   }, [settings.reopenFileOnReturn, openFile]);
-  const toggleFilePresentation = filePanelAvailable && viewing !== null
-    ? () => presentFile(fileDocked ? "popup" : "panel")
-    : undefined;
   const viewFile = useCallback((path: string) => {
-    if (!filesDocked && filePanelAvailable && openPresentation(path, settings.fileOpen) === "panel") setFilesOpen(false);
     openFile({ path, paneId: selectedPaneId, machineId: selectedMachineId });
-  }, [openFile, selectedPaneId, selectedMachineId, filePanelAvailable, settings.fileOpen, filesDocked]);
+  }, [openFile, selectedPaneId, selectedMachineId]);
+  // Chat turn change links retain their repository comparison and history entry.
+  const { viewing: diffViewing, openDiff, closeDiff: closeRepoDiff } = useRepoDiffViewer();
+  const closeDiff = useCallback(() => {
+    if (diffViewing !== null) rememberClosedPanel({ kind: "diff", target: diffViewing });
+    closeRepoDiff();
+  }, [diffViewing, rememberClosedPanel, closeRepoDiff]);
+  // the composer's walk stops at a file comment: its file opens in the viewer, at that comment
+  const viewFileComment = useCallback((paneId: string, machineId: string, comment: FileComment) => {
+    if (!canLeaveFiles()) return;
+    if (comment.diff !== undefined) {
+      setFilesTarget({ paneId, machineId, start: comment.diff.repository });
+      setDiffCommentView({ paneId, machineId, comment });
+      setFilesIntent("changes");
+      setFilesOpen(true);
+      return;
+    }
+    openFile({ path: comment.path, paneId, machineId, comment: comment.id });
+  }, [openFile, canLeaveFiles]);
+  const [paneRole, setPaneRole] = useState<{ machineId: string; paneId: string; mode: "observe" | "interact" } | null>(null);
+  const { webPage, closeWebPage: closeWebPanel, openWebPage: openWebPanel } = useWebPanel({ settings, filePanelAvailable });
+  const closeWebPage = useCallback((replace = false) => {
+    if (!replace && webPage !== null) rememberClosedPanel({ kind: "web", uri: webPage });
+    closeWebPanel(replace);
+  }, [webPage, rememberClosedPanel, closeWebPanel]);
+  const openWebPage = useCallback((uri: string, shiftKey: boolean, machineId: string, takeOver?: () => void, reopening = false) =>
+    openWebPanel(uri, shiftKey, machineId, takeOver, reopening), [openWebPanel]);
   const reopenClosedPanel = useCallback(() => {
     const stack = closedPanels.current;
     const entry = stack.at(-1);
@@ -205,13 +169,11 @@ export function useFilePanels({ settings, filePanelAvailable, selectedPaneId, se
         break;
       case "web":
         // Restore a panel even if the original click had to override the normal tab preference.
-        if (!openWebPage(entry.uri, false, LOCAL_MACHINE, true)) return;
-        // The web popup cannot take focus while the Files dialog is also open.
-        if (!filesDocked) setFilesOpen(false);
+        if (!openWebPage(entry.uri, false, LOCAL_MACHINE, undefined, true)) return;
         break;
     }
     stack.pop();
     setCanReopenPanel(stack.length > 0);
-  }, [openFile, openDiff, openWebPage, filesDocked]);
-  return { filesOpen, setFilesOpen, filesDocked, filesCovered, revealFiles, viewing, openFile, closeFile, setPresentation, releaseFile, hideFile, leaveFile, restoreFile, fileFromPop, forgetLeftFiles, diffViewing, openDiff, closeDiff, releaseDiff, presentation, fileDocked, webPage, closeWebPage, openWebPage, collapsing, presentFile, openDiffFile, reportFileKind, toggleFilePresentation, viewFile, canReopenPanel, reopenClosedPanel };
+  }, [openFile, openDiff, openWebPage]);
+  return { canReopenPanel, reopenClosedPanel, filesOpen, setFilesOpen, filesTarget, filesIntent, diffCommentView, setDiffCommentView, canLeaveFiles, openFilesFor, viewing, openFile, closeFile, releaseFile, hideFile, leaveFile, restoreFile, fileFromPop, forgetLeftFiles, viewFile, diffViewing, openDiff, closeDiff, viewFileComment, paneRole, setPaneRole, webPage, closeWebPage, openWebPage };
 }

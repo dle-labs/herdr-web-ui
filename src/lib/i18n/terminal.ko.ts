@@ -144,4 +144,6 @@ export const TERMINAL_KO: Record<string, string> = {
   "Copy all": "전체 복사",
   "Selection start": "선택 시작",
   "Selection end": "선택 끝",
+  "Comments only": "댓글만",
+  "Comments with this message: {count}": "이 메시지의 댓글: {count}",
 };

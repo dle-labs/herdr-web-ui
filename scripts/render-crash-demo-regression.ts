@@ -145,7 +145,7 @@ await withDemoBrowser({ tempPrefix: "herdr-render-crash-demo-", afterTransport: 
 
   {
     const { page, close } = await open(browser, `${pane}&file=README.md&crash=settings`);
-    await page.locator("aside.file-panel .file-viewer").waitFor();
+    await page.locator(".files-dialog .file-viewer").waitFor();
     await page.keyboard.press("ControlOrMeta+Shift+Comma");
     const dialog = page.getByRole("dialog", { name: "Settings" });
     await dialog.getByRole("alert").filter({ hasText: "Settings can't be shown." }).waitFor();
@@ -156,7 +156,7 @@ await withDemoBrowser({ tempPrefix: "herdr-render-crash-demo-", afterTransport: 
     assert.equal(onTop, true, "the notice is drawn over the file preview");
     await closeButton.click();
     await dialog.waitFor({ state: "detached" });
-    await page.locator("aside.file-panel .file-viewer").waitFor();
+    await page.locator(".files-dialog .file-viewer").waitFor();
     await close();
   }
 

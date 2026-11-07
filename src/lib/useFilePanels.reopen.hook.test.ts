@@ -38,6 +38,7 @@ afterEach(async () => {
 async function mount(reopenFileOnReturn: boolean, filePanelAvailable = true): Promise<void> {
   function Probe() {
     panels = useFilePanels({
+      machines: [],
       settings: { ...DEFAULT_SETTINGS, reopenFileOnReturn },
       filePanelAvailable, selectedPaneId: "p1", selectedMachineId: "local",
     });

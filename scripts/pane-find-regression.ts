@@ -77,6 +77,7 @@ export async function checkPaneFind(browser: Browser, origin: string): Promise<v
           signal.addEventListener("abort", aborted, { once: true });
         });
         await page.locator(shownRows(), { hasText: "find_browser_ready" }).waitFor();
+        await page.evaluate(() => document.fonts.ready);
         const openedGeometry = resized();
         await page.keyboard.press("ControlOrMeta+Shift+F");
         await openedGeometry;

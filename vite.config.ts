@@ -61,6 +61,7 @@ export default defineConfig(async ({ mode }) => ({
     // module shared with a lazy surface (SettingsControls) otherwise lands in a common chunk whose stylesheet the page
     // links before index-*.css, and styles.css then wins every tie it lost before
     rolldownOptions: { output: { codeSplitting: { groups: [{ name: "index", tags: ["$initial" as const] }] } } } },
+  worker: { format: "es" as const },
   resolve: { alias: [
     { find: "@shared", replacement: new URL("./shared", import.meta.url).pathname },
   ] },

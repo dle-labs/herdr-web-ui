@@ -7,6 +7,9 @@ import { AnimatedHeight } from "./AnimatedHeight.tsx";
 import { linkFilePaths } from "./FilePathLink.tsx";
 import { AgentMark } from "./AgentMark.tsx";
 import { InlineImagesContext, Markdown, type InlineImages } from "./Markdown.tsx";
+import { BlockCommentContext, replyPart, type ReplyPart } from "../lib/blockComments.ts";
+import { paneStorageId } from "../../shared/machines.ts";
+import { useMachineId } from "../lib/machineContext.tsx";
 import { ChatDetails, ChatRowMemoryContext, useChatRowToggle } from "../lib/chatRowState.tsx";
 import { OpenFileContext } from "../lib/filePaths.ts";
 import { formatCompactCount, splitDisplayPath, turnChangedFiles } from "../lib/toolMeta.ts";
@@ -257,6 +260,8 @@ interface TurnProps {
   outcomeActions?: OutcomeActions | null;
   /** The row came after its chat was opened, so what it holds is new to the reader: it fades in as it is first drawn. */
   arrived?: boolean;
+  commentIndex?: number;
+  commentable?: boolean;
 }
 
 /** Ignore pointer gestures that select inside this head; keyboard activation is never a drag. */
@@ -613,8 +618,12 @@ function TurnFilesSummary({ parts }: { parts: readonly ConversationPart[] }) {
   </section>;
 }
 
-export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, live, waiting, showThinking, expandThinking = false, foldWork = false, requestDetails = false, skills = null, userSkills = null, outcome = null, outcomeActions = null, arrived = false }: TurnProps) {
+export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, live, waiting, showThinking, expandThinking = false, foldWork = false, requestDetails = false, skills = null, userSkills = null, outcome = null, outcomeActions = null, arrived = false, commentIndex = 0, commentable = false }: TurnProps) {
   const t = useT();
+  const machineId = useMachineId();
+  const { answer } = splitTurn(turn.parts);
+  const replies = useMemo((): (ReplyPart | null)[] => Array.from({ length: answer.length }, (_, part) =>
+    live || !commentable ? null : replyPart(paneStorageId(machineId, paneId), turn.ts, commentIndex, part)), [machineId, paneId, turn.ts, commentIndex, live, commentable, answer.length]);
   const memory = useContext(ChatRowMemoryContext);
   // What the reader has seen stays still: a row that was there when the chat opened, and one the
   // list took off the page as it scrolled away and draws again on the way back. What such a row
@@ -687,7 +696,6 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
       <SkillActivityList parts={turn.parts} />
     </article>;
   }
-  const { answer } = splitTurn(turn.parts);
   const answerText = answer.filter((part) => !requestDetails || part.failed !== true).map((part) => part.text).join("\n\n");
   const goal = turnGoal(turn.parts);
   const segments = turnSegments(turn.parts);
@@ -722,7 +730,7 @@ export const Turn = memo(function Turn({ paneId, agent = null, turn, rowKey, liv
     {head === undefined && live && answer.length === 0 && block(null)}
     {segments.map((segment) => segment.kind === "work" ? block(segment)
       : answerItems(segment.parts, requestDetails).map((item) => item.kind === "text"
-        ? <Markdown key={`answer:${work.at.get(item.part)}`} skills={skills} visualizations streaming={item.part === streaming} seen={seen.current}>{item.part.text}</Markdown>
+        ? <BlockCommentContext.Provider key={`answer:${work.at.get(item.part)}`} value={replies[answer.indexOf(item.part)] ?? null}><Markdown skills={skills} visualizations streaming={item.part === streaming} seen={seen.current}>{item.part.text}</Markdown></BlockCommentContext.Provider>
         : <FailedRequests key={`failed:${work.at.get(item.parts[0]!)}`} at={work.at.get(item.parts[0]!)!} parts={item.parts} followed={work.at.get(item.parts.at(-1)!)! < turn.parts.length - 1} live={live} />))}
     {hasTools && <TurnFilesSummary parts={turn.parts} />}
     {answerText.length > 0 && <div className="chat-turn-meta chat-agent-meta">

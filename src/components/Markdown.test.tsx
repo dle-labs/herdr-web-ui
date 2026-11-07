@@ -1,15 +1,18 @@
-import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn, test } from "bun:test";
 import { act, createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import { openPage, type Page } from "../lib/page.fixture.ts";
 
-import { parseMarkdown } from "../../shared/markdown.ts";
+import { parseMarkdown, parseMarkdownWithLines } from "../../shared/markdown.ts";
 import * as markdown from "../../shared/markdown.ts";
 import * as markdownCache from "../lib/markdownCache.ts";
+import { BlockCommentContext, replyPart } from "../lib/blockComments.ts";
+import { OpenFileContext } from "../lib/filePaths.ts";
 import { SettingsProvider, useSettings } from "../lib/settings.ts";
 import * as svgFigure from "../lib/svgFigure.ts";
 import { PREVIEW_CHUNK_ELEMENTS } from "../lib/textPreview.ts";
-import { loadKatex, Markdown, ProgressiveMarkdown } from "./Markdown.tsx";
+import { loadKatex, Markdown, ParsedMarkdown, ProgressiveMarkdown } from "./Markdown.tsx";
 
 let page: Page;
 
@@ -282,4 +285,40 @@ test("streaming Markdown marks its blocks to fade in as they are drawn, except t
   await render("Read before.\n\nNew since.", true);
   expect(page.one(".markdown").getAttribute("data-streaming")).toBe("true");
   expect(page.container.querySelector("p")).toBe(first);
+});
+
+describe("Markdown reply commenting", () => {
+  let languages: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    languages = Object.getOwnPropertyDescriptor(navigator, "languages");
+    Object.defineProperty(navigator, "languages", { configurable: true, value: ["en"] });
+  });
+  afterEach(() => {
+    if (languages) Object.defineProperty(navigator, "languages", languages);
+    else Reflect.deleteProperty(navigator, "languages");
+  });
+  it("leaves chat text, code copying and file links intact under a reply context", () => {
+    const html = renderToStaticMarkup(createElement(SettingsProvider, { children:
+      createElement(BlockCommentContext.Provider, { value: replyPart("pane", null, 0, 0), children:
+        createElement(OpenFileContext.Provider, { value: () => {}, children:
+          createElement(Markdown, { children: "# Answer\n\nRead `src/main.ts`.\n\n- List item\n\n```ts\nconst a = 1;\n```" }),
+        }),
+      }),
+    }));
+    expect(html).toContain("Answer");
+    expect(html).toContain("markdown-file");
+    expect(html).toContain("markdown-code-copy");
+    expect(html).toContain("data-comment-root");
+    expect(html).toContain("is-commentable");
+    expect(html).not.toContain("is-commented");
+  });
+
+  it("keeps source-line annotations used by file previews", () => {
+    const html = renderToStaticMarkup(createElement(SettingsProvider, { children:
+      createElement(ParsedMarkdown, { blocks: parseMarkdownWithLines("# Heading\n\nA line\nAnother line") }),
+    }));
+    expect(html).toContain('data-source-line="1"');
+    expect(html).toContain('data-source-line="3"');
+    expect(html).toContain('data-source-line="4"');
+  });
 });
