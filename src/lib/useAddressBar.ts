@@ -7,6 +7,7 @@ import { silentSheetLandings, withoutFile } from "./historyKeys.ts";
 import { pageAddress, pageSearch } from "./pageQuery.ts";
 import type { SelectionMark } from "./selectionMark.ts";
 import { settingsEntry, settingsSteppedOff } from "./settingsHistory.ts";
+import { popRefused } from "./popRefusal.ts";
 import { onHistoryEntryMade, onSheetTraversalOver, sheetHistoryEntryKey, sheetSteppedOff, sheetTraversalPending } from "./sheetHistory.ts";
 import type { useFilePanels } from "./useFilePanels.ts";
 import type { useNewSessionState } from "./useNewSessionDialog.ts";
@@ -253,8 +254,11 @@ export function useAddressBar({ newSessionOpen, selectedPane, selectedPaneId, se
     const decidePop = (event: PopStateEvent): void => {
       popMoving.current = false;
       readPop.current = event;
-      onPop(event);
+      // a pop the file viewer refused put back the entry it left: nothing moves, but the entry is read
+      const refused = popRefused(event);
+      if (!refused) onPop(event);
       release();
+      if (refused) return;
       const pop = fileFromPopRef.current();
       if (pop !== 0 && !popMoving.current) { popStill.current = pop; setPopSettled((count) => count + 1); }
     };
