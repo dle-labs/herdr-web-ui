@@ -497,6 +497,15 @@ Every other theme sets its own `--notice-tint` in its block of `src/styles.css`.
   Both nested palettes own focus, Escape, swipe and phone Back while open. Closing one by its
   close button, Escape, backdrop, swipe or Back preserves Files, its selection and tree state,
   and returns focus to the opener. Files resumes its own phone Back entry after dismissal.
+- The tree column takes 26% of the browser until its right edge (an unseen `--space-2` grip like
+  the file panel's) is dragged, then keeps that width per device (`ovis:file-tree-width`), never
+  under 140px and always leaving the document 240px; double-click resets it, arrow keys move it.
+  Dragging it past its minimum (the seam turns `--status-blocked`) or **Collapse file tree** in
+  the header folds it to a narrow strip holding only **Expand file tree** (Lucide
+  `PanelLeftOpen`), which brings it back at the width it had, as VS Code's sidebar does. Phones
+  show the tree and the document as separate steps, so neither applies there.
+- The Files dialog has no width cap of its own (`96vw`), so a large monitor gives the tree and the
+  document its room.
 - **Compare with…** opens a header-anchored searchable commit overlay, without shifting or
   shrinking the file view. Its list shows up to five fixed-height, two-line rows, with remaining
   commits scrollable and long subjects/authors ellipsized; full text remains in tooltips.
@@ -894,7 +903,7 @@ Comfortable values are `:root`; the final column is the complete compact overrid
 | `--popover-w` | `360px` | — | Anchored popover form width (the comment form) |
 | `--dialog-w-form` | `525px` | — | Form dialog width (the worktree dialog; the new workspace dialog reaches the same width from `--sidebar-w` and `--content-w`) |
 | `--dialog-w` | `560px` | — | Standard modal dialog width (session history, unsent text) |
-| `--dialog-w-lg` | `1100px` | — | Wide file/diff modal width |
+| `--dialog-w-lg` | `1100px` | — | Wide modal width (Files has no cap: `96vw`) |
 | `--dialog-w-xl` | `1400px` | — | Extra-wide split diff modal width |
 | `--dialog-max-h` | `720px` | — | Modal dialog max height |
 | `--outline-w` | `240px` | — | Markdown outline column width |
