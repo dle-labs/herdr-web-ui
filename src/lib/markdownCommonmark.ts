@@ -1,6 +1,6 @@
 import MarkdownIt, { type StateBlock, type StateInline, type Token } from "markdown-it";
 
-import { type InlineNode, LIST_NUMBER_LIMIT, type ListBlock, type ListItem, type MarkdownBlock, markdownFileNode, safeMarkdownHref, trimUrl, webLikeHref } from "../../shared/markdown.ts";
+import { type InlineNode, LIST_NUMBER_LIMIT, type ListBlock, type ListItem, type MarkdownBlock, markdownFileNode, type SourceLines, safeMarkdownHref, trimUrl, webLikeHref } from "../../shared/markdown.ts";
 import { parseHtmlBlock, startsHtml } from "../../shared/markdownHtml.ts";
 
 /**
@@ -35,9 +35,29 @@ md.block.ruler.before("fence", "math_block", mathBlock, { alt: ["paragraph", "re
 md.block.ruler.before("html_block", "html_reader", htmlBlock, { alt: ["paragraph", "reference", "blockquote"] });
 md.inline.ruler.before("escape", "math_inline", mathInline);
 
+/**
+ * The Preview's blocks, each with the `source` lines it came from (1-based, inclusive), a paragraph's
+ * `lineNumbers` and a table's `rowLines` too, as `parseMarkdownWithLines` gives them: the viewer
+ * anchors a comment on the Preview to the file's lines.
+ */
 export function parsePreviewMarkdown(source: string): MarkdownBlock[] {
   const env: Env = { unclosedMath: {}, found: null };
-  return readBlocks(md.parse(source, env), { at: 0 }, null);
+  return readBlocks(md.parse(source, env), { at: 0, lines: source.split(/\r\n?|\n/) }, null);
+}
+
+type Cursor = { at: number; readonly lines: readonly string[] };
+
+/** The file lines of a block token: markdown-it's `map` is 0-based and ends after the block, blank lines it stepped over included. */
+function sourceOf(cursor: Cursor, token: Token): SourceLines | undefined {
+  if (!token.map) return undefined;
+  const first = token.map[0] + 1;
+  let last = Math.max(first, token.map[1]);
+  while (last > first && (cursor.lines[last - 1] ?? "").trim() === "") last -= 1;
+  return [first, last];
+}
+
+function withSource<T extends object>(block: T, source: SourceLines | undefined): T & { source?: SourceLines } {
+  return source === undefined ? block : { ...block, source };
 }
 
 /**
@@ -182,7 +202,7 @@ function nextIndex(src: string, pattern: RegExp, from: number): number {
   return pattern.exec(src)?.index ?? Infinity;
 }
 
-function readBlocks(tokens: Token[], cursor: { at: number }, closing: string | null): MarkdownBlock[] {
+function readBlocks(tokens: Token[], cursor: Cursor, closing: string | null): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   while (cursor.at < tokens.length) {
     const token = tokens[cursor.at++]!;
@@ -191,50 +211,63 @@ function readBlocks(tokens: Token[], cursor: { at: number }, closing: string | n
       case "heading_open": {
         const content = joinLines(inlineLines(tokens[cursor.at++]!.children ?? []));
         cursor.at += 1;
-        blocks.push({ type: "heading", level: Number(token.tag.slice(1)) as 1 | 2 | 3 | 4 | 5 | 6, content });
+        blocks.push(withSource({ type: "heading" as const, level: Number(token.tag.slice(1)) as 1 | 2 | 3 | 4 | 5 | 6, content }, sourceOf(cursor, token)));
         break;
       }
       case "paragraph_open": {
         const lines = inlineLines(tokens[cursor.at++]!.children ?? []);
         cursor.at += 1;
-        blocks.push({ type: "paragraph", lines });
+        const source = sourceOf(cursor, token);
+        // one file line per line of text, unless a line was left out (a reference definition)
+        const lineNumbers = source !== undefined && source[1] - source[0] + 1 === lines.length ? lines.map((_, at) => source[0] + at) : undefined;
+        blocks.push(withSource({ type: "paragraph" as const, lines, ...(lineNumbers ? { lineNumbers } : {}) }, source));
         break;
       }
       case "blockquote_open":
-        blocks.push({ type: "blockquote", blocks: readBlocks(tokens, cursor, "blockquote_close") });
+        blocks.push(withSource({ type: "blockquote" as const, blocks: readBlocks(tokens, cursor, "blockquote_close") }, sourceOf(cursor, token)));
         break;
       case "bullet_list_open": case "ordered_list_open":
-        blocks.push(readList(tokens, cursor, token));
+        blocks.push(withSource(readList(tokens, cursor, token), sourceOf(cursor, token)));
         break;
       case "table_open":
-        blocks.push(readTable(tokens, cursor));
+        blocks.push(withSource(readTable(tokens, cursor), sourceOf(cursor, token)));
         break;
       case "fence":
-        blocks.push({ type: "code", language: /^[^\s`]*/.exec(token.info.trim())?.[0] ?? "", value: token.content.replace(/\n$/, "") });
+        blocks.push(withSource({ type: "code" as const, language: /^[^\s`]*/.exec(token.info.trim())?.[0] ?? "", value: token.content.replace(/\n$/, "") }, sourceOf(cursor, token)));
         break;
-      case "code_block":
-        blocks.push({ type: "code", language: "", value: token.content.replace(/\n$/, "") });
+      case "code_block": {
+        // an indented block has no fence: its source starts the line before, so body line i is source[0] + 1 + i
+        const source = sourceOf(cursor, token);
+        blocks.push(withSource({ type: "code" as const, language: "", value: token.content.replace(/\n$/, "") }, source && [source[0] - 1, source[1]]));
         break;
+      }
       case "math_block":
-        blocks.push(token.markup === "$$"
-          ? { type: "math", value: token.content, dollar: true, ...((token.meta as { oneLine: boolean }).oneLine ? { oneLine: true as const } : {}) }
-          : { type: "math", value: token.content });
+        blocks.push(withSource(token.markup === "$$"
+          ? { type: "math" as const, value: token.content, dollar: true as const, ...((token.meta as { oneLine: boolean }).oneLine ? { oneLine: true as const } : {}) }
+          : { type: "math" as const, value: token.content }, sourceOf(cursor, token)));
         break;
       case "hr":
-        blocks.push({ type: "hr" });
+        blocks.push(withSource({ type: "hr" as const }, sourceOf(cursor, token)));
         break;
-      case "html_reader":
-        blocks.push(...parseHtmlBlock([token.content.replace(/\n+$/, "").trimStart()], 0).blocks);
+      case "html_reader": {
+        // blocks read from HTML share its lines: they have none of their own in the file
+        const source = sourceOf(cursor, token);
+        blocks.push(...parseHtmlBlock([token.content.replace(/\n+$/, "").trimStart()], 0).blocks.map((block) => withSource(block, source)));
         break;
-      case "html_block": case "too_deep":
-        blocks.push({ type: "paragraph", lines: token.content.replace(/\n+$/, "").split("\n").map((line) => [{ type: "text", value: line }]) });
+      }
+      case "html_block": case "too_deep": {
+        const lines = token.content.replace(/\n+$/, "").split("\n").map((line): InlineNode[] => [{ type: "text", value: line }]);
+        const source = sourceOf(cursor, token);
+        const lineNumbers = source !== undefined && source[1] - source[0] + 1 === lines.length ? lines.map((_, at) => source[0] + at) : undefined;
+        blocks.push(withSource({ type: "paragraph" as const, lines, ...(lineNumbers ? { lineNumbers } : {}) }, source));
         break;
+      }
     }
   }
   return blocks;
 }
 
-function readList(tokens: Token[], cursor: { at: number }, open: Token): ListBlock {
+function readList(tokens: Token[], cursor: Cursor, open: Token): ListBlock {
   const ordered = open.type === "ordered_list_open";
   const start = ordered ? Number(open.attrGet("start") ?? 1) : 1;
   const block: ListBlock = { type: "list", ordered, ...(ordered && start !== 1 ? { start } : {}), items: [] };
@@ -246,7 +279,10 @@ function readList(tokens: Token[], cursor: { at: number }, open: Token): ListBlo
     const first = inner[0];
     const content = first?.type === "paragraph" ? joinLines(first.lines) : [];
     const rest = first?.type === "paragraph" ? inner.slice(1) : inner;
-    block.items.push({ ...taskItem(content), ...(rest.length > 0 ? { blocks: rest } : {}) });
+    // the item's own text: its marker line to its paragraph's last line; its nested blocks have their own
+    const marker = sourceOf(cursor, item);
+    const source: SourceLines | undefined = marker && [marker[0], first?.type === "paragraph" && first.source ? first.source[1] : marker[0]];
+    block.items.push({ ...taskItem(content), ...(source ? { source } : {}), ...(rest.length > 0 ? { blocks: rest } : {}) });
   }
   cursor.at += 1;
   const counts = numbers.every((written, at) => written === start + at);
@@ -264,21 +300,25 @@ function taskItem(content: InlineNode[]): ListItem {
   return { content: value === "" ? content.slice(1) : [{ type: "text", value }, ...content.slice(1)], checked: task[1] !== " " };
 }
 
-function readTable(tokens: Token[], cursor: { at: number }): MarkdownBlock {
+function readTable(tokens: Token[], cursor: Cursor): MarkdownBlock {
   const header: InlineNode[][] = [];
   const rows: InlineNode[][][] = [];
   let row: InlineNode[][] | null = null;
   let head = false;
+  const rowLines: number[] = [];
   while (cursor.at < tokens.length) {
     const token = tokens[cursor.at++]!;
     if (token.type === "table_close") break;
     if (token.type === "thead_open") head = true;
     else if (token.type === "thead_close") head = false;
-    else if (token.type === "tr_open") row = head ? header : [];
+    else if (token.type === "tr_open") {
+      row = head ? header : [];
+      if (token.map) rowLines.push(token.map[0] + 1);
+    }
     else if (token.type === "tr_close" && row !== null && !head) rows.push(row);
     else if (token.type === "inline" && row !== null) row.push(joinLines(inlineLines(token.children ?? [])));
   }
-  return { type: "table", header, rows };
+  return { type: "table", header, rows, ...(rowLines.length === rows.length + 1 ? { rowLines } : {}) };
 }
 
 function joinLines(lines: InlineNode[][]): InlineNode[] {
