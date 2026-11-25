@@ -1,8 +1,31 @@
 import { describe, expect, it } from "bun:test";
 
-import { parsePreviewMarkdown } from "./markdownCommonmark.ts";
+import type { MarkdownBlock } from "../../shared/markdown.ts";
+import { parsePreviewMarkdown as parseWithLines } from "./markdownCommonmark.ts";
+
+const LINE_FIELDS = new Set(["source", "lineNumbers", "rowLines"]);
+const withoutLines = (value: unknown): unknown => Array.isArray(value) ? value.map(withoutLines)
+  : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).filter(([key]) => !LINE_FIELDS.has(key)).map(([key, inner]) => [key, withoutLines(inner)]))
+  : value;
+/** The blocks as read, without the file lines they record (those have a test of their own). */
+const parsePreviewMarkdown = (source: string): MarkdownBlock[] => withoutLines(parseWithLines(source)) as MarkdownBlock[];
 
 describe("parsePreviewMarkdown", () => {
+  it("records each block's file lines for comments on the Preview", () => {
+    const blocks = parseWithLines([
+      "# Title", "", "A paragraph", "over two lines.", "", "- one", "  continued", "- two", "", "> quote", "> more", "",
+      "```ts", "const a = 1;", "```", "", "| a | b |", "|---|---|", "| 1 | 2 |", "", "---", "", "    indented", "",
+      "[ref]", "", "[ref]: https://d.dev",
+    ].join("\n"));
+    expect(blocks.map((block) => block.source)).toEqual([[1, 1], [3, 4], [6, 8], [10, 11], [13, 15], [17, 19], [21, 21], [22, 23], [25, 25]]);
+    expect(blocks[1]).toMatchObject({ lineNumbers: [3, 4] });
+    expect(blocks[2]).toMatchObject({ items: [{ source: [6, 7] }, { source: [8, 8] }] });
+    expect(blocks[3]).toMatchObject({ blocks: [{ source: [10, 11], lineNumbers: [10, 11] }] });
+    expect(blocks[5]).toMatchObject({ rowLines: [17, 19] });
+    // an indented block has no fence line: its body starts the line after source[0], as a fenced one's does
+    expect(blocks[7]).toMatchObject({ type: "code", value: "indented" });
+  });
+
   it("resolves full, collapsed and shortcut references, case-folded, and leaves definitions out", () => {
     expect(parsePreviewMarkdown("[a][Docs], [Docs][] and [docs].\n\n[DOCS]: https://d.dev 'Docs'")).toEqual([
       { type: "paragraph", lines: [[
