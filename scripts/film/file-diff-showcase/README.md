@@ -7,11 +7,11 @@ Requirements: Bun, installed project dependencies, Chrome (`CHROME_PATH` overrid
 `/usr/bin/google-chrome`), FFmpeg, and ffprobe. Run from the repository root:
 
 ```sh
-bun scripts/file-diff-showcase/capture.ts desktop
-bun scripts/file-diff-showcase/capture.ts mobile
-bun scripts/file-diff-showcase/render.ts --check
-bun scripts/file-diff-showcase/render.ts --stills
-bun scripts/file-diff-showcase/render.ts
+bun scripts/film/file-diff-showcase/capture.ts desktop
+bun scripts/film/file-diff-showcase/capture.ts mobile
+bun scripts/film/file-diff-showcase/render.ts --check
+bun scripts/film/file-diff-showcase/render.ts --stills
+bun scripts/film/file-diff-showcase/render.ts
 ```
 
 `capture.ts desktop --probe` (or `mobile --probe`) captures the opening browser and

@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium, type Locator, type Page } from 'playwright-core';
-import { buildDemoApp } from '../demo-build.ts';
-import { Hand } from '../film/hand.ts';
+import { buildDemoApp } from '../../demo-build.ts';
+import { Hand } from '../hand.ts';
 import { fixtureScript } from './fixture.ts';
 import { VIEWPORT } from './timeline.ts';
 
-const root = join(import.meta.dir, '../..');
+const root = join(import.meta.dir, '../../..');
 const out = join(root, '_film/file-diff-showcase');
 const device = process.argv[2] === 'mobile' ? 'mobile' : 'desktop';
 const probe = process.argv.includes('--probe');

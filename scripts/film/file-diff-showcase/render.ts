@@ -3,9 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { CHAPTERS, OUTPUT } from './timeline.ts';
-import { serveDemo } from '../demo-server.ts';
+import { serveDemo } from '../../demo-server.ts';
 
-const root = resolve(import.meta.dir, '../../_film/file-diff-showcase');
+const root = resolve(import.meta.dir, '../../../_film/file-diff-showcase');
 const output = join(root, 'output'); mkdirSync(output, { recursive: true });
 type Cue = { t: number; kind: string; x: number; y: number };
 type Meta = { width: number; height: number; start: number; end: number; frames: { t: number; file: string }[] };
@@ -97,7 +97,7 @@ try {
     (encoder.stdin as any).end();
     assert.equal(await encoder.exited,0,await err);
     await draw(14);await page.screenshot({path:join(output,'poster.png')});
-    const git=Bun.spawnSync(['git','rev-parse','HEAD'],{cwd:join(import.meta.dir,'../..')});
+    const git=Bun.spawnSync(['git','rev-parse','HEAD'],{cwd:join(import.meta.dir,'../../..')});
     writeFileSync(join(output,'manifest.json'),JSON.stringify({duration:60,fps:30,width:1920,height:1080,size:statSync(join(output,'file-diff-desktop-mobile.mp4')).size,commit:new TextDecoder().decode(git.stdout).trim(),mobile:'Chromium touch emulation; fictional fixtures',chapters:CHAPTERS},null,2));
     console.log('Export complete');
   }

@@ -1594,9 +1594,6 @@ describe("WebSocket submit", () => {
       const from = chunks(shell).length;
       socket.send({ type: "submit", id: 13, pane_id: shell.pane, text: comment, payload: paste(comment.replace(/\n/g, "\r")), agent_only: true });
       expect(await socket.result(13)).toMatchObject({ ok: false, code: "agent_not_ready", typed: false });
-      // fixed wait: prove the refused comment never reaches the shell after the submit delay.
-      await Bun.sleep(SUBMIT_DELAY_MS * 3);
-      expect(chunks(shell).slice(from)).toEqual([]);
       const sent = chunks(agent).length;
       socket.send({ type: "submit", id: 14, pane_id: agent.pane, text: comment, payload: paste(comment.replace(/\n/g, "\r")), agent_only: true });
       const delivered = await socket.result(14);
@@ -1604,6 +1601,8 @@ describe("WebSocket submit", () => {
       expect(delivered.typed).toBeUndefined();
       await received(agent, sent, 1);
       expect(typed(agent, sent)).toBe(`${paste(comment)}\r`);
+      // the agent's copy came through the same submit delay after the refusal: one the shell was to get would be there by now
+      expect(chunks(shell).slice(from)).toEqual([]);
     } finally {
       socket.close();
     }
