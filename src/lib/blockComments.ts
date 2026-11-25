@@ -716,7 +716,8 @@ function isWrittenOn(comment: BlockComment, target: CommentTarget): boolean {
 
 export const blockComments = new BlockCommentStore();
 
-if (typeof window !== "undefined") {
+// a page only: a test stand-in for `window` may have no events
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
     if (event.key?.startsWith(BLOCK_COMMENTS_PREFIX)) blockComments.refresh(event.key.slice(BLOCK_COMMENTS_PREFIX.length));
   });
