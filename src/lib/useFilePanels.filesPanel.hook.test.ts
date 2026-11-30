@@ -1,37 +1,29 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
-import { createElement } from "react";
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { act, createElement } from "react";
+import { openPage, type Page } from "./page.fixture.ts";
 import { DEFAULT_SETTINGS, type Settings } from "./settings.ts";
 import { useFilePanels } from "./useFilePanels.ts";
 
-const descriptors = new Map<string, PropertyDescriptor | undefined>();
-let renderer: ReactTestRenderer | undefined;
+let page: Page;
+let savedHTMLElement: PropertyDescriptor | undefined;
 let panels: ReturnType<typeof useFilePanels>;
 
 beforeEach(() => {
-  for (const key of ["window", "document", "HTMLElement", "IS_REACT_ACT_ENVIRONMENT"]) descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-  const events = new EventTarget();
-  let state: unknown = null;
-  Object.defineProperty(globalThis, "window", { configurable: true, value: {
-    location: new URL("http://localhost:7317/"),
-    history: { get state() { return state; }, replaceState: (next: unknown) => { state = next; }, pushState: (next: unknown) => { state = next; } },
-    addEventListener: events.addEventListener.bind(events),
-    removeEventListener: events.removeEventListener.bind(events),
-  } });
-  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class {} });
-  // no Files surface holds a changed comment or edit: leaving it is always allowed here
-  Object.defineProperty(globalThis, "document", { configurable: true, value: { activeElement: null, querySelector: () => null } });
+  page = openPage("http://localhost:7317/");
+  savedHTMLElement = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: page.window.HTMLElement });
+  let state: object | null = null;
+  Object.defineProperties(page.window.history, Object.getOwnPropertyDescriptors({
+    get state() { return state; },
+    replaceState: (next: object | null) => { state = next; },
+    pushState: (next: object | null) => { state = next; },
+  }));
 });
 
 afterEach(async () => {
-  await act(async () => { renderer?.unmount(); });
-  renderer = undefined;
-  for (const [key, descriptor] of descriptors) {
-    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-    else Reflect.deleteProperty(globalThis, key);
-  }
-  descriptors.clear();
+  await page.close();
+  if (savedHTMLElement) Object.defineProperty(globalThis, "HTMLElement", savedHTMLElement);
+  else Reflect.deleteProperty(globalThis, "HTMLElement");
 });
 
 async function mount(settings: Partial<Settings>, filePanelAvailable: boolean): Promise<void> {
@@ -39,7 +31,7 @@ async function mount(settings: Partial<Settings>, filePanelAvailable: boolean): 
     panels = useFilePanels({ machines: [], settings: { ...DEFAULT_SETTINGS, ...settings }, filePanelAvailable, selectedPaneId: "p1", selectedMachineId: "local" });
     return null;
   }
-  await act(async () => { renderer = create(createElement(Probe)); });
+  await page.render(createElement(Probe));
   await act(async () => { panels.setFilesOpen(true); });
 }
 
@@ -83,14 +75,14 @@ it("closes Files beside the pane when the window narrows under a web page that c
     panels = useFilePanels({ machines: [], settings, filePanelAvailable: wide, selectedPaneId: "p1", selectedMachineId: "local" });
     return null;
   }
-  await act(async () => { renderer = create(createElement(Probe)); });
+  await page.render(createElement(Probe));
   await act(async () => { panels.setFilesOpen(true); });
   await act(async () => { expect(panels.openWebPage("http://localhost:3000/report", false, "local")).toBe(true); });
   expect(panels.webPage).not.toBeNull();
 
   // narrower than the dock: the page turns popup, and Files would come back as a dialog under it
   wide = false;
-  await act(async () => { renderer!.update(createElement(Probe)); });
+  await page.render(createElement(Probe));
 
   expect(panels.webPage).not.toBeNull();
   expect(panels.filesOpen).toBe(false);
