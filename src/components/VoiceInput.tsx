@@ -46,8 +46,14 @@ interface VoiceTarget {
 const targets = new Set<VoiceTarget>();
 let held: VoiceTarget | null = null;
 
+/** By shape, not `instanceof`: an event from another document (a frame's, a test page's) has its own classes. */
+const asNode = (target: EventTarget | null): Node | null =>
+  target !== null && typeof (target as Partial<Node>).nodeType === "number" ? target as Node : null;
+const asElement = (target: EventTarget | null): Element | null =>
+  asNode(target)?.nodeType === 1 ? target as Element : null;
+
 function eligibleTargets(eventTarget: EventTarget | null): VoiceTarget[] {
-  const element = eventTarget instanceof Element ? eventTarget : document.activeElement;
+  const element = asElement(eventTarget) ?? document.activeElement;
   const modal = element?.closest("[aria-modal='true'], dialog[open]") ?? null;
   return [...targets].filter((target) => {
     const box = target.box.current;
@@ -58,8 +64,10 @@ function eligibleTargets(eventTarget: EventTarget | null): VoiceTarget[] {
 }
 
 function shortcutTarget(eventTarget: EventTarget | null): VoiceTarget | null {
+  // the shortcut turned off in Settings leaves the key alone before anything on the page is read
+  if (![...targets].some((target) => target.shortcutEnabled())) return null;
   const usable = eligibleTargets(eventTarget).filter((target) => target.shortcutEnabled());
-  const focused = eventTarget instanceof Node ? eventTarget : document.activeElement;
+  const focused = asNode(eventTarget) ?? document.activeElement;
   // Choose ownership before availability: an unavailable comment never starts the composer.
   return usable.find((target) => focused !== null && (target.surface() ?? target.box.current)?.contains(focused))
     ?? usable.find((target) => target.mode === "comment")
@@ -72,7 +80,7 @@ export function consumeDictationEscape(event: KeyboardEvent, within?: Element | 
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
   const candidates = eligibleTargets(event.target).filter((target) => target.voice().state !== "idle"
     && (!within || within.contains(target.box.current)));
-  const focused = event.target instanceof Node ? event.target : document.activeElement;
+  const focused = asNode(event.target) ?? document.activeElement;
   const target = candidates.find((candidate) => focused !== null && (candidate.surface() ?? candidate.box.current)?.contains(focused))
     ?? candidates.find((candidate) => candidate.mode === "comment") ?? candidates[0];
   if (!target) return false;
