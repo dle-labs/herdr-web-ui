@@ -1,18 +1,16 @@
 import { fileAction, fileView, fileViewSelected } from "./files-controls.ts";
-import { installGitDiffFixture } from "./git-diff-fixture.ts";
+import { GIT_DIFF_FIXTURE_TAG, installGitDiffFixture } from "./git-diff-fixture.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromium, type Locator, type Page } from "playwright-core";
-import { buildDemoApp } from "./demo-build.ts";
+import type { Locator, Page } from "playwright-core";
+import { withDemoBrowser } from "./demo-browser.ts";
 import { openSettingsPage } from "./settings-page.ts";
 import { sheetsSettled } from "./sheets-settled.ts";
 import { runMoreItem } from "./header-more.ts";
 
 // The real client over fictional demo data, never an attached or mirrored user pane.
 // CI copies its shared demo build; a standalone run builds its own copy.
-const app = mkdtempSync(join(tmpdir(), "git-diff-regression-"));
 const evidence = process.env.UI_EVIDENCE_DIR;
 let activePage: Page | undefined;
 
@@ -362,22 +360,12 @@ async function checkNestedPickers(page: Page, files: Locator, mobile: boolean, l
   console.log(`PASS File pickers: ${mobile ? "phone" : "desktop"} ${linked ? "file-link" : "browser"} nested dismissal, focus and state`);
 }
 
-try {
-  await buildDemoApp(app);
+await withDemoBrowser({ tempPrefix: "git-diff-regression-", prefix: "/", afterTransport: GIT_DIFF_FIXTURE_TAG }, async ({ app, newContext, baseUrl }) => {
   installGitDiffFixture(app);
-  // A static-only server makes accidental live API access impossible and needs no
-  // dist/index.html from another build running concurrently in this checkout.
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
-    const pathname = new URL(request.url).pathname;
-    if (pathname.startsWith("/api/") || pathname === "/ws") return new Response("Unexpected real API request", { status: 404 });
-    const file = Bun.file(join(app, pathname === "/" ? "index.html" : pathname));
-    return await file.exists() ? new Response(file) : new Response("Not found", { status: 404 });
-  } });
-  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? chromium.executablePath(), headless: true, args: ["--no-sandbox"] });
   try {
-    const url = `http://127.0.0.1:${server.port}/index.html`;
+    const url = `${baseUrl}index.html`;
     for (const mobile of [true, false]) {
-      const context = await browser.newContext({ viewport: { width: mobile ? 390 : 1280, height: mobile ? 844 : 900 }, isMobile: mobile, hasTouch: mobile, locale: "en-US", serviceWorkers: "block" });
+      const context = await newContext({ viewport: { width: mobile ? 390 : 1280, height: mobile ? 844 : 900 }, isMobile: mobile, hasTouch: mobile });
       try {
         await context.addInitScript(() => { if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", comments: true, view: "chat", theme: "dark" })); });
         const page = await context.newPage(); activePage = page;
@@ -1144,5 +1132,5 @@ try {
   } catch (error) {
     if (activePage && evidence) { mkdirSync(evidence, { recursive: true }); await activePage.screenshot({ path: join(evidence, "git-changes-failure.png") }).catch(() => {}); }
     throw error;
-  } finally { await browser.close(); server.stop(); }
-} finally { rmSync(app, { recursive: true, force: true }); }
+  }
+});

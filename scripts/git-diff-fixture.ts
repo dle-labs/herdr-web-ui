@@ -1,10 +1,11 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** Fictional workspace fixtures shared by Files browser checks; no live API access. */
+/** The page's tag for the fixture: withDemoBrowser's `afterTransport`, so it loads after the demo transport. */
+export const GIT_DIFF_FIXTURE_TAG = '\n<script src="./regression-patch.js"></script>';
+
+/** Fictional workspace fixtures shared by Files browser checks; no live API access. Writes the script GIT_DIFF_FIXTURE_TAG loads. */
 export function installGitDiffFixture(app: string): void {
-  const index = join(app, "index.html");
-  writeFileSync(index, readFileSync(index, "utf8").replace(/<script type="module"/, '<script src="./demo-transport.js"></script>\n<script src="./regression-patch.js"></script>\n<script type="module"'));
   // Extend only fictional demo fixtures with readable files, ignored folders and
   // a long added file for real scrolling. Never use herdr.
   writeFileSync(join(app, "regression-patch.js"), `(() => {
