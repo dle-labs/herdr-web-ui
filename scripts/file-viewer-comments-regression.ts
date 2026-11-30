@@ -6,11 +6,10 @@ import { fileAction, fileView } from "./files-controls.ts";
  * Standalone runs build their own temporary client; no prebuilt dist is needed.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromium, type Locator, type Page } from "playwright-core";
-import { buildDemoApp } from "./demo-build.ts";
+import type { Locator, Page } from "playwright-core";
+import { withDemoBrowser } from "./demo-browser.ts";
 import { sheetsSettled } from "./sheets-settled.ts";
 
 const SYNC = [
@@ -24,7 +23,6 @@ const SYNC = [
 ];
 const MARKDOWN = "# Sync guide\n\nKeep the **newest** revision.\n\nRetry a conflict.\n";
 const LARGE = Array.from({ length: 2600 }, (_, n) => `export const revision${n + 1} = ${n + 1};`).join("\n") + "\n";
-const app = mkdtempSync(join(tmpdir(), "source-comments-regression-"));
 const frames = (page: Page) => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 const source = (files: Locator) => files.locator(".source-comments");
 const number = (files: Locator, line: number) => source(files).locator(`[data-column-number="${line}"]`).first();
@@ -293,10 +291,7 @@ async function checkLarge(page: Page, files: Locator, mobile: boolean): Promise<
   await editor(files).waitFor({ state: "detached" });
 }
 
-try {
-  await buildDemoApp(app);
-  const index = join(app, "index.html");
-  writeFileSync(index, readFileSync(index, "utf8").replace(/<script type="module"/, '<script src="./demo-transport.js"></script>\n<script src="./source-fixture.js"></script>\n<script type="module"'));
+await withDemoBrowser({ tempPrefix: "file-viewer-comments-", prefix: "/", afterTransport: '\n<script src="./source-fixture.js"></script>' }, async ({ app, newContext, baseUrl }) => {
   writeFileSync(join(app, "source-fixture.js"), `(() => {
     const bodies = ${JSON.stringify({ "sync.ts": SYNC.join("\n") + "\n", "guide.md": MARKDOWN, "large.ts": LARGE })};
     window.sourceSent = [];
@@ -324,51 +319,42 @@ try {
       return response;
     };
   })();`);
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    const path = new URL(request.url).pathname;
-    if (path.startsWith("/api/") || path === "/ws") return new Response("Unexpected real API request", { status: 404 });
-    const file = Bun.file(join(app, path === "/" ? "index.html" : path));
-    return await file.exists() ? new Response(file) : new Response("Not found", { status: 404 });
-  } });
-  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? chromium.executablePath(), headless: true, args: ["--no-sandbox"] });
-  try {
-    for (const mobile of [false, true]) {
-      const name = mobile ? "mobile" : "desktop";
-      if (process.env.FILE_COMMENTS_CASE && !process.env.FILE_COMMENTS_CASE.split(",").includes(name)) continue;
-      const context = await browser.newContext({ viewport: { width: mobile ? 390 : 1280, height: mobile ? 844 : 900 }, isMobile: mobile, hasTouch: mobile, locale: "en-US", serviceWorkers: "block" });
-      try {
-        await context.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", comments: true, view: "chat", theme: "dark" })));
-        const page = await context.newPage();
-        page.setDefaultTimeout(10_000);
-        const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
-        await page.goto(`http://127.0.0.1:${server.port}/index.html`);
-        await page.locator(".conn-live").waitFor({ state: "attached" });
-        const files = await openFiles(page);
-        await checkSource(page, files, mobile);
-        await checkMarkdown(page, files, mobile);
-        await checkLarge(page, files, mobile);
-        await files.getByRole("button", { name: "Close files", exact: true }).click();
-        await files.waitFor({ state: "detached" });
-        const visited = new Set<string>();
-        for (let i = 0; i < 3; i++) {
-          await page.locator(".composer-comments-walk").first().click();
-          const reopened = page.getByRole("dialog", { name: "Files", exact: true });
-          await field(reopened).waitFor();
-          visited.add(await field(reopened).inputValue());
-          assert.equal(await reopened.locator(".file-viewer-markdown").count(), 0, "composer file-note navigation opens source, not Markdown preview");
-          await reopened.getByRole("button", { name: "Close files", exact: true }).click();
-          await reopened.waitFor({ state: "detached" });
-        }
-        assert.deepEqual([...visited].sort(), ["Keep equal revisions safe.", "Explain how conflicts are retried.", "Keep the virtual source range."].sort(), "composer walks all saved working-file notes");
-        await page.getByRole("textbox", { name: "Message", exact: true }).fill("Please review these source notes.");
-        await page.locator(".composer-send").click();
-        await page.waitForFunction(() => (window as unknown as { sourceSent: unknown[] }).sourceSent.length > 0);
-        const sent = await page.evaluate(() => JSON.stringify((window as unknown as { sourceSent: unknown[] }).sourceSent));
-        for (const quote of ["sync.ts:7-9", "guide.md:3", "large.ts:2-4", "Keep equal revisions safe.", "Explain how conflicts are retried.", "Keep the virtual source range.", "incoming.revision < stored.revision", "Keep the **newest** revision."]) assert.ok(sent.includes(quote), `next message includes ${quote}`);
-        assert.ok(!sent.includes("Describe the write contract."), "deleted note is not quoted");
-        assert.deepEqual(errors, [], "no browser exceptions");
-        console.log(`PASS Source comments: ${name} gutter/+ ranges, edit/delete, dirty guards, Markdown source, virtual rows, navigation and sent quotes`);
-      } finally { await context.close(); }
-    }
-  } finally { await browser.close(); server.stop(); }
-} finally { rmSync(app, { recursive: true, force: true }); }
+  for (const mobile of [false, true]) {
+    const name = mobile ? "mobile" : "desktop";
+    if (process.env.FILE_COMMENTS_CASE && !process.env.FILE_COMMENTS_CASE.split(",").includes(name)) continue;
+    const context = await newContext({ viewport: { width: mobile ? 390 : 1280, height: mobile ? 844 : 900 }, isMobile: mobile, hasTouch: mobile });
+    try {
+      await context.addInitScript(() => localStorage.setItem("ovis:settings", JSON.stringify({ language: "en", comments: true, view: "chat", theme: "dark" })));
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto(`${baseUrl}index.html`);
+      await page.locator(".conn-live").waitFor({ state: "attached" });
+      const files = await openFiles(page);
+      await checkSource(page, files, mobile);
+      await checkMarkdown(page, files, mobile);
+      await checkLarge(page, files, mobile);
+      await files.getByRole("button", { name: "Close files", exact: true }).click();
+      await files.waitFor({ state: "detached" });
+      const visited = new Set<string>();
+      for (let i = 0; i < 3; i++) {
+        await page.locator(".composer-comments-walk").first().click();
+        const reopened = page.getByRole("dialog", { name: "Files", exact: true });
+        await field(reopened).waitFor();
+        visited.add(await field(reopened).inputValue());
+        assert.equal(await reopened.locator(".file-viewer-markdown").count(), 0, "composer file-note navigation opens source, not Markdown preview");
+        await reopened.getByRole("button", { name: "Close files", exact: true }).click();
+        await reopened.waitFor({ state: "detached" });
+      }
+      assert.deepEqual([...visited].sort(), ["Keep equal revisions safe.", "Explain how conflicts are retried.", "Keep the virtual source range."].sort(), "composer walks all saved working-file notes");
+      await page.getByRole("textbox", { name: "Message", exact: true }).fill("Please review these source notes.");
+      await page.locator(".composer-send").click();
+      await page.waitForFunction(() => (window as unknown as { sourceSent: unknown[] }).sourceSent.length > 0);
+      const sent = await page.evaluate(() => JSON.stringify((window as unknown as { sourceSent: unknown[] }).sourceSent));
+      for (const quote of ["sync.ts:7-9", "guide.md:3", "large.ts:2-4", "Keep equal revisions safe.", "Explain how conflicts are retried.", "Keep the virtual source range.", "incoming.revision < stored.revision", "Keep the **newest** revision."]) assert.ok(sent.includes(quote), `next message includes ${quote}`);
+      assert.ok(!sent.includes("Describe the write contract."), "deleted note is not quoted");
+      assert.deepEqual(errors, [], "no browser exceptions");
+      console.log(`PASS Source comments: ${name} gutter/+ ranges, edit/delete, dirty guards, Markdown source, virtual rows, navigation and sent quotes`);
+    } finally { await context.close(); }
+  }
+});

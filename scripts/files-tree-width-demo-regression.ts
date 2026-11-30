@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { BrowserContext, BrowserContextOptions, Page } from "playwright-core";
 import panes from "../site/demo/fixtures/panes.json";
-import { buildDemoApp } from "./demo-build.ts";
-import { chromePath } from "./chrome-path.ts";
-import { serveDemo } from "./demo-server.ts";
+import { withDemoBrowser } from "./demo-browser.ts";
 import { runMoreItem } from "./header-more.ts";
+
+type Session = { newContext: (overrides?: BrowserContextOptions) => Promise<BrowserContext>; baseUrl: string };
 
 // The Files browser on a wide monitor, on the unmodified app over the demo's fixture transport, light
 // and dark: the dialog is not capped at a fixed width; the tree column resizes by its edge, folds to
@@ -15,7 +13,6 @@ import { runMoreItem } from "./header-more.ts";
 // width; an AsciiDoc file opens as a rendered Preview. A phone keeps the tree and file as steps.
 // All files and HTTP traffic stay in this disposable, loopback-only app; no herdr session is opened.
 // Screenshots go to UI_EVIDENCE_DIR when it is set.
-const app = mkdtempSync(join(tmpdir(), "ovis-files-tree-width-demo-"));
 const evidence = process.env.UI_EVIDENCE_DIR;
 
 // the demo's folders hold no files: an AsciiDoc guide and a README in each
@@ -36,16 +33,17 @@ const FILES_SCRIPT = `<script>(${(() => {
   }) as typeof fetch;
 }).toString()})();</script>`;
 
-async function open(browser: Browser, width: number, theme: "light" | "dark"): Promise<{ page: Page; errors: string[]; close: () => Promise<void> }> {
+async function open(session: Session, width: number, theme: "light" | "dark"): Promise<{ page: Page; errors: string[]; close: () => Promise<void> }> {
   const phone = width <= 480;
-  const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 1200 }, locale: "en-US", hasTouch: phone, isMobile: phone });
+  const { newContext } = session;
+  const context = await newContext({ viewport: { width, height: phone ? 844 : 1200 }, hasTouch: phone, isMobile: phone });
   await context.addInitScript((value) => {
     if (localStorage.getItem("ovis:settings") === null) localStorage.setItem("ovis:settings", value);
   }, JSON.stringify({ language: "en", theme }));
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`${origin}/herdr-web-ui/demo/app/?pane=${encodeURIComponent(panes.web)}&view=chat`);
+  await page.goto(`${session.baseUrl}?pane=${encodeURIComponent(panes.web)}&view=chat`);
   await page.locator(".conn-live").waitFor({ state: "attached" });
   return { page, errors, close: () => context.close() };
 }
@@ -54,8 +52,8 @@ const shot = async (page: Page, name: string): Promise<void> => {
   if (evidence) await page.screenshot({ path: join(evidence, `${name}.png`) });
 };
 
-async function wide(browser: Browser, theme: "light" | "dark"): Promise<void> {
-  const { page, errors, close } = await open(browser, 2560, theme);
+async function wide(session: Session, theme: "light" | "dark"): Promise<void> {
+  const { page, errors, close } = await open(session, 2560, theme);
   try {
     await page.locator(".header-files-button").click();
     const dialog = page.locator(".modal-scrim .files-dialog");
@@ -113,8 +111,8 @@ async function wide(browser: Browser, theme: "light" | "dark"): Promise<void> {
   } finally { await close(); }
 }
 
-async function phone(browser: Browser, theme: "light" | "dark"): Promise<void> {
-  const { page, errors, close } = await open(browser, 390, theme);
+async function phone(session: Session, theme: "light" | "dark"): Promise<void> {
+  const { page, errors, close } = await open(session, 390, theme);
   try {
     // a width chosen on a wide window does not apply: the tree is the whole step
     await page.evaluate(() => { localStorage.setItem("ovis:file-tree-width", "600"); localStorage.setItem("ovis:file-tree-collapsed", "1"); });
@@ -132,23 +130,10 @@ async function phone(browser: Browser, theme: "light" | "dark"): Promise<void> {
   } finally { await close(); }
 }
 
-let origin = "";
-try {
-  await buildDemoApp(app);
-  const index = join(app, "index.html");
-  writeFileSync(index, readFileSync(index, "utf8").replace(/<script type="module"/, () => `<script src="./demo-transport.js"></script>${FILES_SCRIPT}\n    <script type="module"`));
-  const server = serveDemo(app);
-  origin = `http://127.0.0.1:${server.port}`;
-  try {
-    const browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
-    try {
-      if (evidence) mkdirSync(evidence, { recursive: true });
-      for (const theme of ["light", "dark"] as const) {
-        await wide(browser, theme);
-        await phone(browser, theme);
-      }
-    } finally { await browser.close(); }
-  } finally { await server.stop(true); }
-} finally {
-  rmSync(app, { recursive: true, force: true });
-}
+await withDemoBrowser({ tempPrefix: "ovis-files-tree-width-demo-", afterTransport: FILES_SCRIPT }, async ({ newContext, baseUrl }) => {
+  const session = { newContext, baseUrl };
+  for (const theme of ["light", "dark"] as const) {
+    await wide(session, theme);
+    await phone(session, theme);
+  }
+});

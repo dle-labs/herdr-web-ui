@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { CHAPTERS, OUTPUT } from './timeline.ts';
 import { serveDemo } from '../../demo-server.ts';
+import { appContext } from '../../app-context.ts';
+import { chromePath } from '../../chrome-path.ts';
 
 const root = resolve(import.meta.dir, '../../../_film/file-diff-showcase');
 const output = join(root, 'output'); mkdirSync(output, { recursive: true });
@@ -54,7 +56,7 @@ window.draw=async function(frame){
 };</script>`;
 writeFileSync(join(root, 'index.html'), html);
 const server = serveDemo(root, { prefix: '/' });
-const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox'] });
+const browser = await chromium.launch({ executablePath: chromePath(), headless: true, args: ['--no-sandbox'] });
 let encoder: ReturnType<typeof Bun.spawn> | undefined;
 function sample(device: string, t: number) {
   const ch = report.find(c => t >= c.start && t < c.end) || report.at(-1)!;
@@ -79,7 +81,7 @@ function sample(device: string, t: number) {
   return { src:`/takes/${device}/frames/${take.meta.frames[lo]!.file}`,width:take.meta.width,height:take.meta.height,pointer,presses,trail };
 }
 try {
-  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
+  const page = await (await appContext(browser, { viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })).newPage();
   await page.goto(`http://127.0.0.1:${server.port}`);
   const draw = async(t:number)=>{const ch=CHAPTERS.find(c=>t>=c.start&&t<c.end)||CHAPTERS.at(-1)!;await page.evaluate(async f=>{await (window as any).draw(f);},{t,title:ch.title,panels:['desktop','mobile'].map(d=>sample(d,t))});};
   const stills = process.argv.includes('--stills');

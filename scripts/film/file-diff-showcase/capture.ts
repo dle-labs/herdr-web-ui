@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { chromium, type Locator, type Page } from 'playwright-core';
-import { buildDemoApp } from '../../demo-build.ts';
+import type { Locator, Page } from 'playwright-core';
+import { withDemoBrowser } from '../../demo-browser.ts';
 import { Hand } from '../hand.ts';
 import { fixtureScript } from './fixture.ts';
 import { VIEWPORT } from './timeline.ts';
@@ -12,25 +11,13 @@ const root = join(import.meta.dir, '../../..');
 const out = join(root, '_film/file-diff-showcase');
 const device = process.argv[2] === 'mobile' ? 'mobile' : 'desktop';
 const probe = process.argv.includes('--probe');
-const app = mkdtempSync(join(tmpdir(), 'file-diff-showcase-'));
 const dest = join(out, 'takes', device);
 mkdirSync(dest, { recursive: true });
-let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
-let server: ReturnType<typeof Bun.serve> | undefined;
 let page: Page | undefined;
+await withDemoBrowser({ tempPrefix: 'file-diff-showcase-', prefix: '/', afterTransport: '\n<script src="./showcase.js"></script>', args: ['--no-sandbox', '--force-device-scale-factor=2'] }, async ({ app, newContext, baseUrl }) => {
 try {
-  await buildDemoApp(app, '');
   writeFileSync(join(app, 'showcase.js'), fixtureScript());
-  const index = join(app, 'index.html');
-  writeFileSync(index, readFileSync(index, 'utf8').replace(/<script type="module"/, '<script src="./demo-transport.js"></script>\n<script src="./showcase.js"></script>\n<script type="module"'));
-  server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
-    const path = new URL(request.url).pathname;
-    if (path.startsWith('/api/') || path === '/ws' || path.includes('..')) return new Response('No live API', { status: 404 });
-    const file = Bun.file(join(app, path === '/' ? 'index.html' : path));
-    return await file.exists() ? new Response(file) : new Response('Not found', { status: 404 });
-  } });
-  browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--force-device-scale-factor=2'] });
-  const context = await browser.newContext({ viewport: VIEWPORT[device], deviceScaleFactor: 2, isMobile: device === 'mobile', hasTouch: device === 'mobile', locale: 'en-US', serviceWorkers: 'block' });
+  const context = await newContext({ viewport: VIEWPORT[device], deviceScaleFactor: 2, isMobile: device === 'mobile', hasTouch: device === 'mobile' });
   await context.addInitScript(() => {
     localStorage.setItem('ovis:settings', JSON.stringify({ language: 'en', comments: true, view: 'chat', theme: 'dark', uiFontSize: 16, diffStyle: 'unified', wrapCode: true }));
   });
@@ -38,7 +25,7 @@ try {
   page.setDefaultTimeout(12000);
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`http://127.0.0.1:${server.port}/?pane=w1C%3Ap1`);
+  await page.goto(`${baseUrl}?pane=w1C%3Ap1`);
   await page.locator('.composer').waitFor();
   await page.evaluate(async () => {
     const response = await fetch('/api/pane/rename', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pane_id: 'w1C:p1', label: 'Review the greeting' }) });
@@ -226,6 +213,5 @@ try {
     writeFileSync(join(dest, 'failure.txt'), await page.locator('body').innerText().catch(() => ''));
   }
   throw error;
-} finally {
-  await browser?.close(); server?.stop(true); rmSync(app, { recursive: true, force: true });
 }
+});
