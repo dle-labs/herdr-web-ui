@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { act } from "react";
+import { openPage, type Page } from "../lib/page.fixture.ts";
 import { Composer, type ComposerProps } from "./Composer.tsx";
 import * as settingsModule from "../lib/settings.ts";
 import * as commandsModule from "../lib/usePaneCommands.ts";
@@ -12,24 +13,19 @@ import { parseMarkdown } from "../../shared/markdown.ts";
 import { paneLifetimes } from "../lib/paneLifetime.ts";
 
 const pane = "comments-only-pane", draftKey = `ovis:composer-draft:${pane}`;
-const globals = ["window", "document", "navigator", "requestAnimationFrame", "cancelAnimationFrame", "IS_REACT_ACT_ENVIRONMENT"];
+const browserGlobals = ["requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver"] as const;
 const saved = new Map<string, PropertyDescriptor | undefined>();
-let renderer: ReactTestRenderer | undefined;
+let page: Page;
 
 beforeEach(() => {
-  for (const key of globals) saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-  const listen = { addEventListener() {}, removeEventListener() {} };
-  const local = new Map<string, string>();
-  const localStorage = { getItem: (key: string) => local.get(key) ?? null, setItem: (key: string, value: string) => { local.set(key, value); }, removeItem: (key: string) => { local.delete(key); }, key: (n: number) => [...local.keys()][n] ?? null, get length() { return local.size; } };
-  const values: Record<string, unknown> = {
-    IS_REACT_ACT_ENVIRONMENT: true,
-    navigator: { languages: ["en"], userAgent: "test", maxTouchPoints: 0 },
-    window: { ...listen, location: { href: "https://ovis.test/" }, matchMedia: () => ({ matches: false, ...listen }), setTimeout, clearTimeout, localStorage },
-    document: { ...listen, querySelector: () => null },
-    requestAnimationFrame: () => 1,
-    cancelAnimationFrame: () => {},
-  };
-  for (const key of globals) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: values[key] });
+  page = openPage("https://ovis.test/");
+  for (const [key, value] of Object.entries({ languages: ["en"], userAgent: "test", maxTouchPoints: 0 })) {
+    Object.defineProperty(page.window.navigator, key, { configurable: true, value });
+  }
+  for (const key of browserGlobals) saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, value: () => 1 });
+  Object.defineProperty(globalThis, "cancelAnimationFrame", { configurable: true, value: () => {} });
+  Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: page.window.ResizeObserver });
   const data = new Map<string, string>();
   spyOn(paneLifetimes.paneStorage, "getItem").mockImplementation((key) => data.get(key) ?? null);
   spyOn(paneLifetimes.paneStorage, "setItem").mockImplementation((key, value) => { data.set(key, value); });
@@ -39,13 +35,12 @@ beforeEach(() => {
   spyOn(usageModule, "useUsage").mockReturnValue({ report: null } as ReturnType<typeof usageModule.useUsage>);
   spyOn(facesModule, "useFacesArrived").mockReturnValue(0);
   spyOn(voiceModule, "useDictation").mockReturnValue({ shown: false, voice: { state: "idle" }, forget() {} } as unknown as ReturnType<typeof voiceModule.useDictation>);
-  composerDrafts.set(draftKey, "");
+  composerDrafts.set(draftKey, "", "replace");
 });
 
-afterEach(() => {
-  act(() => { renderer?.unmount(); });
-  renderer = undefined;
-  composerDrafts.set(draftKey, "");
+afterEach(async () => {
+  await page.close();
+  composerDrafts.set(draftKey, "", "replace");
   blockComments.remove(pane, blockComments.list(pane).map((c) => c.id));
   mock.restore();
   for (const [key, descriptor] of saved) {
@@ -59,14 +54,14 @@ it("sends reply comments with nothing typed in the box", async () => {
   const calls: unknown[][] = [];
   const props: ComposerProps = { paneId: pane, agent: "claude", agentStatus: "idle", connected: true, autoFocus: false, onSend: (...args) => { calls.push(args); return true; }, onAbort() {}, onUploadImage: async () => "" };
   const reply = replyPart(pane, "2026-10-03T10:12:00Z", 0, 0);
-  await act(async () => { renderer = create(<Composer {...props} />); });
+  await page.render(<Composer {...props} />);
   await act(async () => {
     blockComments.save(pane, blockTarget(reply, [0], parseMarkdown("First answer")[0]!), "Explain this");
     blockComments.save(pane, blockTarget(reply, [1], parseMarkdown("Second answer")[0]!), "And this");
   });
-  const send = renderer!.root.findByProps({ "aria-label": "Send message · Comments to send: 2" });
-  expect(send.props.disabled).toBe(false);
-  await act(async () => { send.props.onClick(); });
+  const send = page.one<HTMLButtonElement>('[aria-label="Send message · Comments to send: 2"]');
+  expect(send.disabled).toBe(false);
+  await act(async () => { send.click(); });
   expect(calls).toHaveLength(1);
   const [text, options] = calls[0] as [string, { comments: readonly { comment: string }[]; agentOnly: boolean }];
   expect(text).toBe("");

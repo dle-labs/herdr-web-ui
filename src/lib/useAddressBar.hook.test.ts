@@ -807,9 +807,10 @@ it("Back from the shown list onto an entry that names only an absolute file befo
 it("a Back the file viewer refused selects nothing, and the entry it put back says what is shown", async () => {
   // Given p2 shown on its entry, a collapsed sidebar not drawn yet, and a file whose comment field holds a
   // draft: the file viewer's listener (lib/useFileViewer.ts) runs before the address bar's.
-  await mount([P1, P2]);
+  await mount([P1, P2], async () => {
+    window.addEventListener("popstate", (event) => { window.history.pushState(null, "", P2); refusePop(event); });
+  });
   waiting = () => { place.sidebarCollapsed = true; };
-  listeners.splice(1, 0, (event) => { window.history.pushState(null, "", P2); refusePop(event as PopStateEvent); });
 
   // When Back lands on p1's entry, and the file viewer puts p2's entry back.
   await back();
