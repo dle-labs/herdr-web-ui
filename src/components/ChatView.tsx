@@ -1,3 +1,11 @@
+import { useCommentSurface, type SurfaceComment } from "./useCommentSurface.tsx";
+import { CommentSurfaceLayout } from "./CommentSurfaceLayout.tsx";
+import { ReplyCommentAction } from "./ReplyComments.tsx";
+import { replyCommentsKey } from "../lib/replyComments.ts";
+import { blockComments, blockContent, commentTarget, isReplyComment, quoteExcerpt, selectionTarget, useBlockComments, type CommentTarget } from "../lib/blockComments.ts";
+import { commentPartOf, paneComposer, pointOnText, selectionComment, type SelectionComment } from "../lib/commentSelection.ts";
+import { draftRanges, showPendingComment, watchCommentHighlights } from "../lib/commentHighlight.ts";
+import { hasOpenComment } from "../lib/commentDom.ts";
 import { layoutScroll } from "../lib/layoutScroll.ts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -76,8 +84,6 @@ import { chatIsBlank, type ChatRead } from "../lib/greeting.ts";
 import { useT } from "../lib/i18n.ts";
 import { offersRetry, userFailure, type UserFailure } from "../lib/userError.ts";
 import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
-import { replyCommentsKey } from "../lib/replyComments.ts";
-import { ReplyCommentAction } from "./ReplyComments.tsx";
 import { ConversationSearch, type RevealResult } from "./ConversationSearch.tsx";
 
 /** Slow reads in a row the chat waits through quietly before it alarms: about 50 s at the local 15 s deadline. */
@@ -462,11 +468,18 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
   const navigated = (): void => { navigationRef.current += 1; };
   const seenLocalSend = useRef(localSend?.key ?? 0);
   const scroller = useRef<HTMLDivElement>(null);
+  // LegendList owns the actual scrolling element. Publish it after commit so the pin portal
+  // mounts even on the first lazy-list render, and rebinds if the fallback replaces the list.
+  const [commentNode, setCommentNode] = useState<HTMLDivElement | null>(null);
+  // the comment layer needs the page's own element (its dataset, a portal into it): a stand-in scroller takes none
+  useLayoutEffect(() => { const node = scroller.current; setCommentNode(node !== null && node.nodeType === 1 ? node : null); });
+  const commentScroller = useMemo(() => ({ current: commentNode }), [commentNode]);
   const timeline = useRef<LegendListRef>(null);
   const ChatTimeline = useChatTimeline();
   const stickToBottom = useRef(true);
   const restoring = useRef<ChatPosition | null>(null);
   const restorePages = useRef(0);
+  const commentFollowing = useMemo(() => ({ get current() { return stickToBottom.current && !hasOpenComment(scroller.current); } }), []);
   const manualLayout = useRef(false);
   const selecting = useRef(false);
   const pagingAway = useRef(false);
@@ -1045,7 +1058,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
 
   useLayoutEffect(() => {
     const node = scroller.current;
-    if (node !== null && stickToBottom.current && !selecting.current) {
+    if (node !== null && stickToBottom.current && !selecting.current && !hasOpenComment(node)) {
       if (state.source === "conversation") timeline.current?.scrollToEnd({ animated: false, layoutScroll: true });
       else layoutScroll(node, () => { node.scrollTop = node.scrollHeight; });
     }
@@ -1070,7 +1083,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
         const next = `${entry.contentRect.width}|${style.fontSize}|${style.fontFamily}`;
         if (next !== lane) { lane = next; follow = true; }
       }
-      if (follow && stickToBottom.current && !selecting.current) {
+      if (follow && stickToBottom.current && !selecting.current && !hasOpenComment(node)) {
         // Put the view at the DOM end before paint. A deferred scroll to the list's measured
         // end could undo that write if some of the transcript is still unmeasured.
         dropPendingListScroll(timeline.current);
@@ -1091,7 +1104,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
   const faces = useFacesArrived();
   useLayoutEffect(() => {
     const node = scroller.current;
-    if (node !== null && stickToBottom.current && !selecting.current) {
+    if (node !== null && stickToBottom.current && !selecting.current && !hasOpenComment(node)) {
       if (timeline.current) timeline.current.scrollToEnd({ animated: false, layoutScroll: true });
       else layoutScroll(node, () => node.scrollTo({ top: node.scrollHeight, behavior: "instant" }));
     }
@@ -1213,7 +1226,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
     }
     // A held scrollbar thumb may not send any pointermove: let pointerup resolve that gesture
     // before correcting the view.
-    if (layoutMoved && stickToBottom.current && !pagingAway.current && !manualLayout.current && !selecting.current
+    if (layoutMoved && !hasOpenComment(scroller.current) && stickToBottom.current && !pagingAway.current && !manualLayout.current && !selecting.current
       && scrollbarPress.current === null && distanceFromBottom > READER_ALLOWANCE_PX) {
       if (!listEndPadded(node)) {
         layoutScroll(node, () => { node.scrollTop = node.scrollHeight; });
@@ -1571,15 +1584,82 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
   }, [peek, outcomes, turns, agent, onCommandScreenClosed]);
   const openTerminal = useMemo(() => onOpenTerminal ? () => onOpenTerminal("") : undefined, [onOpenTerminal]);
   const outcomeActions = useMemo((): OutcomeActions => ({ answer: promptUp ? focusPrompt : null, terminal: onOpenTerminal ?? null, commands }), [promptUp, focusPrompt, onOpenTerminal, commands]);
+  const owner = paneStorageId(machineId, paneId);
+  const stored = useBlockComments(owner);
+  const surfaceComments = useMemo<SurfaceComment<CommentTarget>[]>(() => stored.filter(isReplyComment).map((comment) => ({
+    id: comment.id,
+    anchor: comment.anchor,
+    label: t("Comment on “{quote}”: {comment}", { quote: quoteExcerpt(comment.quote ?? blockContent(comment.block)), comment: comment.comment }),
+    ...(comment.point === undefined ? {} : { point: comment.point }),
+    target: commentTarget(comment),
+    comment: comment.comment,
+  })), [stored, t]);
+  const commentSurface = useCommentSurface<CommentTarget, SelectionComment>({
+    connected: connected && !ended,
+    surface: commentScroller,
+    enabled: settings.comments,
+    active: state.source === "conversation" && commentNode !== null,
+    persist: (owner, target, value) => blockComments.save(owner, target, value),
+    owner,
+    comments: surfaceComments,
+    anchorOf: (target) => target.anchor,
+    // the block's or selection's comment where it has one: it keeps its pin where it was
+    existing: (targetOwner, target) => {
+      const found = blockComments.get(targetOwner, target);
+      return found === undefined ? null : { id: found.id, comment: found.comment, target };
+    },
+    // a new comment's pin goes where the block was clicked or the drag let go, on the text its highlight will cover (`draftRanges`)
+    pointed: (targetOwner, target, at) => {
+      const node = scroller.current;
+      const point = node === null ? undefined : pointOnText(draftRanges(node, targetOwner, target), at);
+      return point === undefined ? target : { ...target, point };
+    },
+    // a click on a reply block comments on all of it, or on the part of it that was clicked
+    targetAtClick: (element) => {
+      const part = element.closest(".is-commentable");
+      const found = part === null ? undefined : commentPartOf(part);
+      return found === undefined ? null : { owner: found.owner, target: found.target };
+    },
+    selectionAction: false,
+    selection: {
+      measure: selectionComment,
+      target: (found) => ({ owner: found.owner, target: selectionTarget(found.target, found.text, found.start, found.end, found.until) }),
+    },
+    describe: ({ target }) => ({ quote: target.quote ? { text: target.quote.text } : { block: target.block } }),
+    // a Delete with no pin left, or a comment whose pin is gone, gives the focus to the composer
+    focusFallback: paneComposer,
+    // its text shows as the comment's will, a selection's (the field took the browser's selection away) or a whole block's
+    showPending: (targetOwner, target) => {
+      const node = scroller.current;
+      if (node === null) return () => {};
+      showPendingComment(node, { owner: targetOwner, target });
+      return () => showPendingComment(node, null);
+    },
+  });
+
+  const { "data-comment-surface": surfaceAttribute, "data-comments": commentsAttribute, ...commentHandlers } = commentSurface.surfaceProps;
+  useLayoutEffect(() => {
+    if (commentNode === null) return;
+    if (surfaceAttribute === undefined) delete commentNode.dataset.commentSurface;
+    else commentNode.dataset.commentSurface = surfaceAttribute;
+    if (commentsAttribute === undefined) delete commentNode.dataset.comments;
+    else commentNode.dataset.comments = commentsAttribute;
+    return () => { delete commentNode.dataset.commentSurface; delete commentNode.dataset.comments; };
+  }, [commentNode, surfaceAttribute, commentsAttribute]);
+
+  useEffect(() => {
+    const transcript = commentNode?.firstElementChild;
+    return !settings.comments || !commentNode || !transcript ? undefined : watchCommentHighlights(commentNode, transcript);
+  }, [settings.comments, commentNode]);
   const renderTurn = useCallback((row: ChatRow) => {
     if (row.turn === null) return <OutcomeRow outcome={row.outcome} actions={outcomeActions} skills={skillMatcher} />;
     const { turn } = row;
     const live = isLiveWorkTurn(turn, row.index === shownTurns.length - 1, workStatus, finishedBeforeSend);
     return <RenderBoundary resetKey={turnRevision(turn, true)} fallback={() => <p className="chat-inline-state chat-inline-error" data-pane-content-error>{t("This message can't be shown here. The terminal has it.")}</p>}>
-      <Turn paneId={paneId} turn={turn} rowKey={row.key} live={live} waiting={isWaitingWorkTurn(live, agentStatus)} showThinking={settings.showThinking}
+      <Turn paneId={paneId} turn={turn} commentIndex={row.index} commentable={settings.comments} rowKey={row.key} live={live} waiting={isWaitingWorkTurn(live, agentStatus)} showThinking={settings.showThinking}
         expandThinking={settings.expandThinking} foldWork={settings.foldWork} requestDetails skills={skillMatcher} userSkills={skillMatcher} outcome={row.outcome} outcomeActions={outcomeActions} />
     </RenderBoundary>;
-  }, [shownTurns.length, workStatus, finishedBeforeSend, t, paneId, agentStatus, settings.showThinking, settings.expandThinking, settings.foldWork, skillMatcher, outcomeActions]);
+  }, [shownTurns.length, workStatus, finishedBeforeSend, t, paneId, agentStatus, settings.showThinking, settings.comments, settings.expandThinking, settings.foldWork, skillMatcher, outcomeActions]);
   const shownTitle = title?.trim() ?? "";
   const logLabel = shownTitle !== "" && shownTitle !== paneId ? t("conversation of {pane}", { pane: shownTitle }) : t("Conversation");
   const header = <>
@@ -1674,7 +1754,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
     : away && <button type="button" className="btn chat-new-messages chat-virtual-jump is-icon" aria-label={t("Jump to latest")} title={t("Jump to latest")} onClick={() => scrollToBottom("reader")}><ArrowDown aria-hidden="true" /></button>;
   return <ChatMarkdownImages paneId={paneId} cwd={cwd} connected={connected} onOpen={openMarkdownImage}><FileNameLookupContext.Provider value={fileNames}><ChatPaneContext.Provider value={paneId}><ChatHistoryContext.Provider value={historyId ?? ""}><ImageViewerContext.Provider value={openViewer}><ToolPathRootContext.Provider value={toolPathRoot(cwd)}>
     {/* a reader away from the end has not seen the answer a finish lands there: presented only at the end */}
-    <div className="chat-frame" data-pane-content={active && visible && !covered && connected && !ended && loaded && error === null && !away && !newMessages
+    <CommentSurfaceLayout className="chat-surface-layout"><div className="chat-frame" {...commentHandlers} data-pane-content={active && visible && !covered && connected && !ended && loaded && error === null && !away && !newMessages
       && endPresentation?.state === state && endPresentation.key === presentationKey
       && (agentStatus !== "done" || conversationFinishPresented({ source: state.conversationSource, turns: state.turns }))
       && readPresentation === presentationKey && (state.source === "conversation" ? ChatTimeline !== null : agent === null) ? presentationKey : undefined}>
@@ -1693,7 +1773,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
       source={state.conversationSource}
       scroller={scroller}
       listRef={timeline}
-      following={stickToBottom}
+      following={commentFollowing}
       manualLayout={manualLayout}
       selecting={selecting}
       memories={rowMemories}
@@ -1714,9 +1794,11 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
     {state.source === "conversation" && <ChatMinimap turns={minimap} rowKeys={rowKeys} scroller={scroller} onJump={jumpToTurn} onWheel={minimapWheel} />}
     {jump}
     {/* only a pane this device may send to takes quotes and comments: they go with its next message */}
-    {state.source === "conversation" && interactive && !ended && <ReplyCommentAction scroller={scroller} storageKey={replyCommentsKey(paneStorageId(machineId, paneId))} paneKey={quotable ? paneStorageId(machineId, paneId) : null} />}
+    {state.source === "conversation" && interactive && !ended && <ReplyCommentAction canComment={canCommentOnReply} commentsEnabled={settings.comments} onComment={commentSurface.commentSelection} scroller={scroller} storageKey={replyCommentsKey(paneStorageId(machineId, paneId))} paneKey={quotable ? paneStorageId(machineId, paneId) : null} />}
     </div>
     </div>
+    {commentNode !== null && createPortal(commentSurface.overlay, commentNode)}
+    </CommentSurfaceLayout>
   {/* The prompt card is not part of the transcript: it is drawn on the composer's column, over the
       input card, where PaneTerminal keeps its place. The prompt itself (its poll, the answer, the
       re-read) stays here. */}
@@ -1734,3 +1816,10 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
   {searching && <ConversationSearch paneId={paneId} agent={agent} historyId={historyId} title={title} onClose={closeSearch} onPick={revealTurn} />}
   </ToolPathRootContext.Provider></ImageViewerContext.Provider></ChatHistoryContext.Provider></ChatPaneContext.Provider></FileNameLookupContext.Provider></ChatMarkdownImages>;
 });
+
+/** The selection toolbar offers comments only on the settled reply surface the editor can anchor. */
+function canCommentOnReply(range: Range): boolean {
+  const root = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest("[data-comment-root]");
+  const start = root(range.startContainer);
+  return start != null && start === root(range.endContainer);
+}

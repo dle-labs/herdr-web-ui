@@ -139,4 +139,6 @@ export const TERMINAL_JA: Record<string, string> = {
   "Send {text}": "{text} を送信",
   "Type {text}": "{text} を入力",
   "Not put in the input line: the terminal is asking for a password.": "入力行に入れませんでした: ターミナルがパスワードを求めています。",
+  "Comments only": "コメントのみ",
+  "Comments with this message: {count}": "このメッセージのコメント: {count}",
 };

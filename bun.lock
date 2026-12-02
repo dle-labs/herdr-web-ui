@@ -11,7 +11,6 @@
         "@noble/hashes": "2.4.0",
         "@pierre/diffs": "1.5.2",
         "@sindresorhus/slugify": "2.2.1",
-        "@tanstack/highlight": "^1.0.0",
         "base64-js": "1.5.1",
         "jsonc-parser": "3.3.1",
         "katex": "^0.18.9",
@@ -41,7 +40,6 @@
     },
   },
   "patchedDependencies": {
-    "@tanstack/highlight@1.0.0": "patches/@tanstack%2Fhighlight@1.0.0.patch",
     "@legendapp/list@3.3.5": "patches/@legendapp%2Flist@3.3.5.patch",
   },
   "overrides": {
@@ -138,8 +136,6 @@
     "@sindresorhus/slugify": ["@sindresorhus/slugify@2.2.1", "", { "dependencies": { "@sindresorhus/transliterate": "^1.0.0", "escape-string-regexp": "^5.0.0" } }, "sha512-MkngSCRZ8JdSOCHRaYd+D01XhvU3Hjy6MGl06zhOk614hp9EOAp5gIkBeQg7wtmxpitU6eAL4kdiRMcJa2dlrw=="],
 
     "@sindresorhus/transliterate": ["@sindresorhus/transliterate@1.6.0", "", { "dependencies": { "escape-string-regexp": "^5.0.0" } }, "sha512-doH1gimEu3A46VX6aVxpHTeHrytJAG6HgdxntYnCFiIFHEM/ZGpG8KiZGBChchjQmG0XFIBL552kBTjVcMZXwQ=="],
-
-    "@tanstack/highlight": ["@tanstack/highlight@1.0.0", "", {}, "sha512-nrg2iZSQUZlDZGTPKh/CNlg6Orm3vFHIaIi/9DqPC1rUpfe/M6rD2iokrckWTc2Z5jYDz185BK76GUh9VIjQRw=="],
 
     "@types/bun": ["@types/bun@1.4.2", "", { "dependencies": { "bun-types": "1.4.2" } }, "sha512-GimotNn7+ZV0uVArItBbriZsR1oNf0+WTzPkdcFrzShI7k2norL0uzEaJT8T33dWr7O/c9ZDuAFQrctKCi72oQ=="],
 

@@ -5,6 +5,7 @@ import "./SettingsDialog.css";
 
 import type { AppActions } from "../lib/actions.ts";
 import { useT } from "../lib/i18n.ts";
+import { hasCommentDialog } from "../lib/commentDom.ts";
 import { focusInOtherModal, useFocusTrap } from "../lib/useFocusTrap.ts";
 import { KeyBarSettings } from "./KeyBarSettings.tsx";
 import { onSettingsHistory, recordSettings, settingsEntry, settingsLevels, type SettingsLevel } from "../lib/settingsHistory.ts";
@@ -170,7 +171,7 @@ function SettingsCrash({ onClose, overPreview }: { onClose: () => void; overPrev
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [onClose]);
   return (
-    <div className={overPreview ? "modal-scrim settings-over-preview" : "modal-scrim"} onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className={overPreview ? "modal-scrim settings-raised" : "modal-scrim"} onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div ref={surface} className="modal" role="dialog" aria-modal="true" aria-label={t("Settings")} tabIndex={-1}>
         <RegionCrash message={t("Settings can't be shown.")} retry={onClose} retryLabel={t("Close")} buttonRef={closeRef} />
       </div>
@@ -226,6 +227,8 @@ function OpenSettingsDialog({ section = null, linkPage = null, linkSection = nul
   const settingsScrollRef = useRef(0);
   const surface = useFocusTrap<HTMLElement>(true, { initialFocus: backRef });
   useSheetSwipe(surface, onClose);
+  // A comment dialog can already be open when the global Settings shortcut runs.
+  const [overComment] = useState(() => hasCommentDialog(document));
   const shown = useRef<{ page: SettingsPage | null; keyBar: boolean } | null>(null);
   const following = useRef<{ group: HTMLElement; page: SettingsPage | null } | null>(null);
   const awaited = useRef<{ named: string; page: SettingsPage | null } | null>(null);
@@ -416,7 +419,7 @@ function OpenSettingsDialog({ section = null, linkPage = null, linkSection = nul
   const focusable = page ?? pages[0]!.id;
 
   return (
-    <div className={overPreview ? "modal-scrim settings-over-preview" : "modal-scrim"} onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className={overPreview || overComment ? "modal-scrim settings-raised" : "modal-scrim"} onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       {/* named Settings on every page: the page's own name is the visible title */}
       <section ref={surface} className={searching ? "modal settings-dialog is-searching" : "modal settings-dialog"} role="dialog" aria-modal="true" aria-label={keyBarOpen ? t("Key bar") : t("Settings")} tabIndex={-1}>
         <header className="modal-header settings-header">

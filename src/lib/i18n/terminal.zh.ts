@@ -139,4 +139,6 @@ export const TERMINAL_ZH: Record<string, string> = {
   "Send {text}": "发送 {text}",
   "Type {text}": "输入 {text}",
   "Not put in the input line: the terminal is asking for a password.": "未放入输入行：终端正在询问密码。",
+  "Comments only": "仅评论",
+  "Comments with this message: {count}": "此消息的评论：{count}",
 };

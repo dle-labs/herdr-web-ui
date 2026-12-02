@@ -9,6 +9,7 @@ import { useSettings, wantsVoiceInput } from "../lib/settings.ts";
 import { isMacPlatform, isVoiceShortcut } from "../lib/shortcuts.ts";
 import { applyDictation, useVoiceInput, type InsertedSpan, type VoiceError, type VoiceInput, type VoiceText, type VoiceUnavailable } from "../lib/voice.ts";
 import { VOICE_MAX_SECONDS, type VoiceMode } from "../../shared/voice.ts";
+import { nativeModalOver } from "../lib/useFocusTrap.ts";
 
 function errorNote(t: Translate, error: VoiceError | VoiceUnavailable): string | null {
   switch (error) {
@@ -29,15 +30,65 @@ function errorNote(t: Translate, error: VoiceError | VoiceUnavailable): string |
 
 const BAR_COUNT = 7;
 
-interface VoiceTarget { mode: VoiceMode; box: RefObject<HTMLTextAreaElement | null>; voice: () => VoiceInput; press: () => void; shortcutEnabled: () => boolean }
+/** Comment ownership stays in the UI; the transcription endpoint still receives chat prose. */
+export type DictationMode = VoiceMode | "comment";
+
+interface VoiceTarget {
+  mode: DictationMode;
+  box: RefObject<HTMLTextAreaElement | null>;
+  surface: () => HTMLElement | null;
+  voice: () => VoiceInput;
+  connected: () => boolean;
+  press: () => void;
+  /** false once the voice shortcut is turned off in Settings (shortcutOverrides.voice null): the key is left alone */
+  shortcutEnabled: () => boolean;
+}
 const targets = new Set<VoiceTarget>();
 let held: VoiceTarget | null = null;
 
-function shortcutTarget(): VoiceTarget | null {
-  const usable = [...targets].filter((target) => target.shortcutEnabled() && target.voice().available && target.box.current !== null && target.box.current.getClientRects().length > 0);
-  return usable.find((target) => target.box.current === document.activeElement)
+/** By shape, not `instanceof`: an event from another document (a frame's, a test page's) has its own classes. */
+const asNode = (target: EventTarget | null): Node | null =>
+  target !== null && typeof (target as Partial<Node>).nodeType === "number" ? target as Node : null;
+const asElement = (target: EventTarget | null): Element | null =>
+  asNode(target)?.nodeType === 1 ? target as Element : null;
+
+function eligibleTargets(eventTarget: EventTarget | null): VoiceTarget[] {
+  const element = asElement(eventTarget) ?? document.activeElement;
+  const modal = element?.closest("[aria-modal='true'], dialog[open]") ?? null;
+  return [...targets].filter((target) => {
+    const box = target.box.current;
+    const surface = target.surface() ?? box;
+    return box !== null && surface !== null && !nativeModalOver(surface)
+      && surface.getClientRects().length > 0 && (!modal || modal.contains(box));
+  });
+}
+
+function shortcutTarget(eventTarget: EventTarget | null): VoiceTarget | null {
+  // the shortcut turned off in Settings leaves the key alone before anything on the page is read
+  if (![...targets].some((target) => target.shortcutEnabled())) return null;
+  const usable = eligibleTargets(eventTarget).filter((target) => target.shortcutEnabled());
+  const focused = asNode(eventTarget) ?? document.activeElement;
+  // Choose ownership before availability: an unavailable comment never starts the composer.
+  return usable.find((target) => focused !== null && (target.surface() ?? target.box.current)?.contains(focused))
+    ?? usable.find((target) => target.mode === "comment")
     ?? usable.find((target) => target.mode === "chat")
     ?? usable[0] ?? null;
+}
+
+/** Shared with comment dialogs so Escape cancels speech before any editor dismisses itself. */
+export function consumeDictationEscape(event: KeyboardEvent, within?: Element | null): boolean {
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
+  const candidates = eligibleTargets(event.target).filter((target) => target.voice().state !== "idle"
+    && (!within || within.contains(target.box.current)));
+  const focused = asNode(event.target) ?? document.activeElement;
+  const target = candidates.find((candidate) => focused !== null && (candidate.surface() ?? candidate.box.current)?.contains(focused))
+    ?? candidates.find((candidate) => candidate.mode === "comment") ?? candidates[0];
+  if (!target) return false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (held === target) held = null;
+  target.voice().cancel();
+  return true;
 }
 
 function releaseHeld(): void {
@@ -47,13 +98,14 @@ function releaseHeld(): void {
 }
 
 function onShortcutDown(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || consumeDictationEscape(event)) return;
   if (!isVoiceShortcut(event, isMacPlatform())) return;
-  const target = shortcutTarget();
+  const target = shortcutTarget(event.target);
   if (!target) return;
   // a focused terminal must not also get the key (xterm would send ^@ for it)
   event.preventDefault();
-  event.stopPropagation();
-  if (event.repeat || held) return;
+  event.stopImmediatePropagation();
+  if (event.repeat || held || !target.connected() || !target.voice().available) return;
   held = target;
   target.press();
 }
@@ -82,12 +134,14 @@ function registerTarget(target: VoiceTarget): () => void {
 export interface DictationOptions {
   /** A mounted sibling must not own the global shortcut or retain a recording after selection leaves. */
   active?: boolean;
-  mode: VoiceMode;
+  mode: DictationMode;
   connected: boolean;
   polish: boolean;
   phone?: boolean;
   keywords?: () => string[];
   box: RefObject<HTMLTextAreaElement | null>;
+  /** The field's editor, including its mic and recording controls, owns shortcuts and Escape. */
+  surface?: RefObject<HTMLElement | null>;
   read: () => string;
   write: (value: string, caret: number) => void;
   maxLength?: number;
@@ -95,9 +149,12 @@ export interface DictationOptions {
 }
 
 export interface Dictation {
+  /** Comments show disabled controls on Auto/On; other fields preserve upstream availability policy. */
   shown: boolean;
   connected: boolean;
   voice: VoiceInput;
+  /** Abort pending speech and discard queued IME results and polish spans; keep visible text. */
+  cancel: () => void;
   forget: () => void;
   partial: string;
   press: () => void;
@@ -161,10 +218,8 @@ export function useDictation(options: DictationOptions): Dictation {
       element.removeEventListener("compositionend", end);
     };
   }, [options.box, apply]);
-  useEffect(() => () => { held.current = []; }, []);
-
   const voice = useVoiceInput({
-    mode: options.mode,
+    mode: options.mode === "comment" ? "chat" : options.mode,
     enabled: wanted,
     polish: options.polish,
     keywords: options.keywords,
@@ -172,11 +227,20 @@ export function useDictation(options: DictationOptions): Dictation {
     onPartial: setPartial,
   });
   const voiceRef = useRef(voice);
-  voiceRef.current = voice;
-  const shown = wanted && (settings.voiceInput === "on" || voice.available);
+  // Comments keep their mic and its unavailable reason visible, including on phones.
+  // Chat and terminal retain upstream Auto behavior and the phone policy in wantsVoiceInput.
+  const shown = wanted && (options.mode === "comment" || settings.voiceInput === "on" || voice.available);
 
   const engineCancel = voice.cancel;
-  const cancel = useCallback((): void => { held.current = []; engineCancel(); }, [engineCancel]);
+  const cancel = useCallback((): void => {
+    held.current = [];
+    spans.current.clear();
+    setPartial("");
+    engineCancel();
+  }, [engineCancel]);
+  voiceRef.current = { ...voice, cancel };
+  // A scheduled IME flush or late polish finds no work after this field unmounts.
+  useEffect(() => () => { held.current = []; spans.current.clear(); engineCancel(); }, [engineCancel]);
   const forget = useCallback((): void => { spans.current.clear(); held.current = held.current.filter((result) => result.phase === "raw"); }, []);
 
   const press = useCallback((): void => {
@@ -196,27 +260,19 @@ export function useDictation(options: DictationOptions): Dictation {
     if (!options.connected || options.active === false) cancel();
   }, [options.connected, options.active, cancel]);
 
-  const active = voice.state !== "idle";
-  useEffect(() => {
-    if (!active) return;
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      cancel();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [active, cancel]);
-
   const shortcutEnabled = useRef(true);
   shortcutEnabled.current = settings.shortcutOverrides.voice !== null;
   useEffect(() => {
-    if (!shown || options.active === false) return;
-    return registerTarget({ mode: latest.current.mode, box: latest.current.box, voice: () => voiceRef.current, press, shortcutEnabled: () => shortcutEnabled.current });
-  }, [shown, press, options.active]);
+    // A comment claims its shortcut even when its mic is hidden or disabled.
+    if ((!shown && options.mode !== "comment") || options.active === false) return;
+    return registerTarget({
+      mode: options.mode, box: options.box,
+      surface: () => latest.current.surface?.current ?? latest.current.box.current,
+      voice: () => voiceRef.current, connected: () => latest.current.connected, press, shortcutEnabled: () => shortcutEnabled.current,
+    });
+  }, [shown, press, options.active, options.mode, options.box]);
 
-  return { shown, connected: options.connected, voice: { ...voice, cancel }, forget, partial, press };
+  return { shown, connected: options.connected, voice: { ...voice, cancel }, cancel, forget, partial, press };
 }
 
 export function MicButton({ dictation, className = "", disabled = false }: { dictation: Dictation; className?: string; disabled?: boolean }) {

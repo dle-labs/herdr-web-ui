@@ -50,6 +50,7 @@ export default defineConfig(async ({ mode }) => ({
   },
   // Keep Vite 6's syntax targets when changing the bundler, including installed mobile clients.
   build: { outDir: mode === "shell" ? "dist-shell" : "dist", target: ["es2020", "edge88", "firefox78", "chrome87", "safari14"] },
+  worker: { format: "es" as const },
   resolve: { alias: [
     { find: "@shared", replacement: new URL("./shared", import.meta.url).pathname },
   ] },

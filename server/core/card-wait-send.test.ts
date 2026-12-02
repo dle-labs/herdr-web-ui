@@ -165,8 +165,8 @@ function composer(socket: HerdrSocket, { status: agentStatus, card, autoSend = f
       answering: card !== null && !card.queued && !card.fallback ? card : null, heldByOpenQueue: card?.queued === "open",
       ended: false, answerPending: false, pendingAnswer: null, settings: { autoSendQueued: autoSend },
       knownOutcomes: () => [], inputRowNow: () => "ready", showSentCommand: () => {}, t: (key) => key,
-      submitComposerMessage: (text, delivery, clearDraft, sendAnyway, resendId, generation, agentOnly, holdOnly) =>
-        socket.submit("t1", composerMessage(text), composerPayload(text, true), false, delivery, clearDraft, sendAnyway, resendId, generation, agentOnly, holdOnly),
+      submitComposerMessage: (text, options) =>
+        socket.submit("t1", composerMessage(text), composerPayload(text, true), options),
     };
     actions = useComposerSends(deps as ComposerSendsDeps);
     return null;

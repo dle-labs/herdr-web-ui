@@ -60,7 +60,6 @@ export const SETTINGS_KO: Record<string, string> = {
   "Decrease chat font size": "채팅 글자 작게",
   "Increase chat font size": "채팅 글자 크게",
   "Chat font": "채팅 글꼴",
-  "Wrap long lines": "긴 줄 바꿈",
   "Shortcuts": "단축키",
   "Install app": "앱 설치",
   "About": "정보",
@@ -349,4 +348,10 @@ export const SETTINGS_KO: Record<string, string> = {
   "Text key": "글 키",
   "Types text": "글 입력",
   "Text to type": "입력할 글",
+  "Comment on settled agent replies and files. Turning this off deletes every comment on this device.": "완료된 에이전트 답변과 파일에 댓글을 달 수 있습니다. 끄면 이 기기의 모든 댓글이 삭제됩니다.",
+  "Comments": "댓글",
+  "Delete 1 comment?": "댓글 1개를 삭제할까요?",
+  "Delete {count} comments?": "댓글 {count}개를 삭제할까요?",
+  "Every saved comment on this device is deleted. This cannot be undone.": "이 기기에 저장된 모든 댓글이 삭제됩니다. 되돌릴 수 없습니다.",
+  "Turn off and delete": "끄고 삭제",
 };

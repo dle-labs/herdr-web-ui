@@ -60,7 +60,6 @@ export const SETTINGS_JA: Record<string, string> = {
   "Decrease chat font size": "チャットの文字を小さく",
   "Increase chat font size": "チャットの文字を大きく",
   "Chat font": "チャットのフォント",
-  "Wrap long lines": "長い行を折り返す",
   "Shortcuts": "ショートカット",
   "Install app": "アプリをインストール",
   "About": "情報",
@@ -349,4 +348,10 @@ export const SETTINGS_JA: Record<string, string> = {
   "Text key": "テキストキー",
   "Types text": "テキストを入力",
   "Text to type": "入力するテキスト",
+  "Comment on settled agent replies and files. Turning this off deletes every comment on this device.": "完了したエージェントの回答やファイルにコメントできます。オフにすると、このデバイスのコメントがすべて削除されます。",
+  "Comments": "コメント",
+  "Delete 1 comment?": "コメント 1 件を削除しますか？",
+  "Delete {count} comments?": "コメント {count} 件を削除しますか？",
+  "Every saved comment on this device is deleted. This cannot be undone.": "このデバイスに保存されたコメントがすべて削除されます。この操作は元に戻せません。",
+  "Turn off and delete": "オフにして削除",
 };

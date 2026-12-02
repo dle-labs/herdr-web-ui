@@ -60,7 +60,6 @@ export const SETTINGS_ZH: Record<string, string> = {
   "Decrease chat font size": "减小聊天字号",
   "Increase chat font size": "增大聊天字号",
   "Chat font": "聊天字体",
-  "Wrap long lines": "长行自动换行",
   "Shortcuts": "快捷键",
   "Install app": "安装应用",
   "About": "关于",
@@ -349,4 +348,10 @@ export const SETTINGS_ZH: Record<string, string> = {
   "Text key": "文本键",
   "Types text": "输入文本",
   "Text to type": "要输入的文本",
+  "Comment on settled agent replies and files. Turning this off deletes every comment on this device.": "为已完成的智能体回复和文件添加评论。关闭后，此设备上的所有评论都会被删除。",
+  "Comments": "评论",
+  "Delete 1 comment?": "删除 1 条评论？",
+  "Delete {count} comments?": "删除 {count} 条评论？",
+  "Every saved comment on this device is deleted. This cannot be undone.": "此设备上保存的所有评论都将被删除，且无法撤销。",
+  "Turn off and delete": "关闭并删除",
 };
