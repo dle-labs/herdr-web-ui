@@ -851,7 +851,7 @@ it("sends a queued message's labels as their paths", async () => {
   await finish("shot");
   expect(box().value).toBe("steer [Image #1] ");
   await pressEnter({ ctrlKey: true });
-  expect(calls.map(([message, , , , now]) => [message, now])).toEqual([[`steer @${path("shot")} `, true]]);
+  expect(calls.map(([message, options]) => [message, (options as { now?: boolean } | undefined)?.now])).toEqual([[`steer @${path("shot")} `, true]]);
 });
 
 it("shows a saved draft's uploads as labels after a reload and sends their paths", async () => {
