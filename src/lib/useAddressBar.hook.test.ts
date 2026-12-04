@@ -9,7 +9,6 @@ import * as sheetHistory from "./sheetHistory.ts";
 import { addressBarRefs, useAddressBarOf, type Preview, type ShownPlace, type Snapshot } from "./useAddressBar.fixture.ts";
 import { popUnread } from "./useAddressBar.ts";
 import { refusePop } from "./popRefusal.ts";
-import { INBOX_FROM_KEY } from "./useInbox.ts";
 
 // The two history modules answer the handler from what their own popstate listeners last saw, on the
 // window they loaded with. That is not this file's window (another test file may have loaded them,
