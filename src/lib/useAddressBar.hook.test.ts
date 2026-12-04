@@ -508,3 +508,4 @@ it("a Back the file viewer refused selects nothing, and the entry it put back sa
   expect(asked).toEqual([]);
   expect(place.paneId).toBe("p2");
   expect(addresses()).toEqual([P1, `${P2}&sidebar=hidden`]);
+});
