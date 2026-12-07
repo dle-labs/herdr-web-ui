@@ -465,8 +465,32 @@ export class BlockCommentStore {
   private saved = new Map<string, string | null>();
   private unsaved = new Set<string>();
   private listeners = new Set<() => void>();
+  /** the comments a send of this tab carries until it settles: a second send meanwhile leaves them out */
+  private reserved = new Set<string>();
+  private reservations = 0;
 
   constructor(private storage: () => CommentStorage = () => window.localStorage, private now: () => number = Date.now) {}
+
+  /** changes whenever a send reserves or releases comments, for a view of the unreserved ones */
+  reservation = (): number => this.reservations;
+  reserve(ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    for (const id of ids) this.reserved.add(id);
+    this.reservations++;
+    this.notify();
+  }
+  release(ids: readonly string[]): void {
+    let changed = false;
+    for (const id of ids) changed = this.reserved.delete(id) || changed;
+    if (!changed) return;
+    this.reservations++;
+    this.notify();
+  }
+  /** `list` without the comments a send in flight carries; the same list when none of them is */
+  unreserved<T extends { id: string }>(list: readonly T[]): readonly T[] {
+    const free = list.filter((item) => !this.reserved.has(item.id));
+    return free.length === list.length ? list : free;
+  }
 
   /** For `useSyncExternalStore`: `listener` runs on every change to any pane's comments. Returns the unsubscribe. */
   subscribe = (listener: () => void): (() => void) => {

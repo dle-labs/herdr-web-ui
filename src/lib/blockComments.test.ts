@@ -1164,3 +1164,20 @@ describe("composeWithComments with file comments", () => {
     expect(outgoingMessage([fileB], "").sendable).toBe(true);
   });
 });
+
+describe("comments a send carries", () => {
+  it("are left out of a second send until the first settles, and come back if it is refused", () => {
+    const { store } = fixture();
+    const comments = [{ id: "a" }, { id: "b" }];
+    const before = store.reservation();
+    store.reserve(["a"]);
+    expect(store.reservation()).not.toBe(before);
+    expect(store.unreserved(comments)).toEqual([{ id: "b" }]);
+    store.release(["a"]);
+    expect(store.unreserved(comments)).toBe(comments);
+    // releasing what no send reserved changes nothing
+    const settled = store.reservation();
+    store.release(["a"]);
+    expect(store.reservation()).toBe(settled);
+  });
+});

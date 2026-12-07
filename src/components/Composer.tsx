@@ -314,9 +314,12 @@ export function Composer({
   const commentOwner = paneStorageId(machineId, paneId);
   const storedComments = useBlockComments(commentOwner);
   const comments = useMemo(() => composerComments(storedComments), [storedComments]);
+  // the comments a send in flight carries go with it only: a second send meanwhile leaves them out (blockComments.reserve)
+  const reservation = useSyncExternalStore(blockComments.subscribe, blockComments.reservation);
+  const freeComments = useMemo(() => blockComments.unreserved(comments), [comments, reservation]);
   // an open question reads the text as its answer, and without an agent the text is typed into
   // whatever runs in the pane (a shell, perhaps): the comments wait for a message to the agent
-  const outgoing = outgoingMessage(comments, outgoingDraft, { answering: answerHint !== null, agent: agent !== null });
+  const outgoing = outgoingMessage(freeComments, outgoingDraft, { answering: answerHint !== null, agent: agent !== null });
   // a comment the walk reached whose text is not in the chat, as it was opened, and what its field holds: a send
   // acknowledged meanwhile must not close the popover on a change being typed
   const [editedComment, setEditedComment] = useState<BlockComment | null>(null);
@@ -1416,13 +1419,15 @@ export function Composer({
       const waiting = new Set(blockComments.list(commentOwner).map((item) => item.id));
       if (!sentIds.every((id) => waiting.has(id)) || !composerDrafts.claim(draftKey, draft)) return false;
       sendId = composerDrafts.sendOf(draftKey);
+      blockComments.reserve(sentIds);
+      const ended = (): void => { composerDrafts.end(draftKey, sendId); blockComments.release(sentIds); };
       dictation.forget();
       try {
         const result = onSend(picked ? draft.trimEnd() : draft, { comments: sentComments, agentOnly: composerDrafts.isAgentOnly(draftKey), ...(now ? { now } : {}), ...(hold ? { hold } : {}), ...(clearDraft !== undefined ? { clearDraft } : {}), ...(sendAnyway ? { sendAnyway } : {}) });
-        if (!(result instanceof Promise)) { settle(result); composerDrafts.end(draftKey, sendId); return true; }
-        void result.then(settle).catch(() => { if (mounted.current) setNote(t("Not confirmed. Check the terminal before sending again.")); }).finally(() => composerDrafts.end(draftKey, sendId));
+        if (!(result instanceof Promise)) { settle(result); ended(); return true; }
+        void result.then(settle).catch(() => { if (mounted.current) setNote(t("Not confirmed. Check the terminal before sending again.")); }).finally(ended);
       } catch {
-        composerDrafts.end(draftKey, sendId);
+        ended();
         if (mounted.current) setNote(t("Not confirmed. Check the terminal before sending again."));
       }
       return true;
