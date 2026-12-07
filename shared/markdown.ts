@@ -1,4 +1,3 @@
-import { memoizeLast } from "./memoizeLast.ts";
 import { fileUriPath } from "./fileUri.ts";
 import { charBefore } from "./lookbehind.ts";
 import { visualizationReference, type VisualizationReference } from "./visualization.ts";
@@ -913,17 +912,15 @@ function parseBlocks(source: string, depth: number, firstLine: number | null, ht
   return blocks;
 }
 
-/**
- * Markdown source as blocks. The last call is remembered (`memoizeLast`): a file viewer's Preview,
- * toggled to the source and back, mounts anew and would parse a long document again.
- */
-export const parseMarkdown = memoizeLast((source: string, depth: number = 0, html: boolean = false, visualizations: boolean = false): MarkdownBlock[] => parseBlocks(source, depth, null, html, visualizations));
+/** Markdown source as blocks, uncached and the caller's own (the client caches with parseCachedMarkdown). */
+export function parseMarkdown(source: string, depth = 0, html = false, visualizations = false): MarkdownBlock[] {
+  return parseBlocks(source, depth, null, html, visualizations);
+}
 
-/**
- * The same blocks with their `source` lines, for a viewer that anchors comments to the file's lines.
- * Its own `memoizeLast`: the chat's calls to `parseMarkdown` never evict a file's parse, nor the reverse.
- */
-export const parseMarkdownWithLines = memoizeLast((source: string): MarkdownBlock[] => parseBlocks(source, 0, 1, true));
+/** The same blocks with their `source` lines, for a viewer that anchors comments to the file's lines. */
+export function parseMarkdownWithLines(source: string): MarkdownBlock[] {
+  return parseBlocks(source, 0, 1, true);
+}
 
 /**
  * The spans of the blocks a file comment can be written on, in document order, as `Markdown.tsx` draws them: a
